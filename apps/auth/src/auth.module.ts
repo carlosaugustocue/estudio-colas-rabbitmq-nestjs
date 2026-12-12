@@ -2,20 +2,24 @@ import { readFileSync } from 'node:fs';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TerminusModule } from '@nestjs/terminus';
-import { createEnvValidator, createLoggerModule } from '@bookstore/common';
+import {
+  PostgresModule,
+  ServiceHealthController,
+  createEnvValidator,
+  createLoggerModule,
+} from '@bookstore/common';
 import { MessagingModule } from '@bookstore/messaging';
 import { authEnvSchema } from './config/auth.env.js';
 import { AuthService } from './domain/auth.service.js';
 import { AUTH_PORTS, type Clock } from './domain/ports.js';
-import { HealthController } from './health/health.controller.js';
 import { AdminSeeder } from './infrastructure/admin-seeder.js';
 import { Argon2PasswordHasher } from './infrastructure/crypto/argon2-password-hasher.js';
 import { JoseTokenIssuer } from './infrastructure/crypto/jose-token-issuer.js';
-import { DatabaseModule } from './infrastructure/database/database.module.js';
 import { DrizzleRefreshTokensRepository } from './infrastructure/database/drizzle-refresh-tokens.repository.js';
 import { DrizzleUsersRepository } from './infrastructure/database/drizzle-users.repository.js';
 import { AuthRpcHandlers } from './infrastructure/messaging/auth-rpc.handlers.js';
 import { RabbitAuthEventsPublisher } from './infrastructure/messaging/rabbit-auth-events.publisher.js';
+import * as schema from './infrastructure/database/schema.js';
 
 const systemClock: Clock = { now: () => new Date() };
 
@@ -28,10 +32,10 @@ const systemClock: Clock = { now: () => new Date() };
     }),
     createLoggerModule('auth'),
     MessagingModule.forService({ service: 'auth' }),
-    DatabaseModule,
+    PostgresModule.forService({ service: 'auth', schema }),
     TerminusModule,
   ],
-  controllers: [HealthController],
+  controllers: [ServiceHealthController],
   providers: [
     AuthService,
     AuthRpcHandlers,

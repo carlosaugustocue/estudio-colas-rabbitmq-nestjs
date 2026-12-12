@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { count, eq } from 'drizzle-orm';
+import { isUniqueViolation } from '@bookstore/common';
 import type { Role } from '@bookstore/contracts';
 import {
   EmailTakenError,
@@ -7,16 +8,8 @@ import {
   type UserRecord,
   type UsersRepository,
 } from '../../domain/ports.js';
-import { AUTH_DB, type AuthDatabase } from './database.module.js';
+import { AUTH_DB, type AuthDatabase } from './auth-database.js';
 import { users } from './schema.js';
-
-const UNIQUE_VIOLATION = '23505';
-
-const isUniqueViolation = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  ((error as { code?: unknown }).code === UNIQUE_VIOLATION ||
-    (error as { cause?: { code?: unknown } }).cause?.code === UNIQUE_VIOLATION);
 
 @Injectable()
 export class DrizzleUsersRepository implements UsersRepository {

@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797113311833,
+      "tag": "0000_soft_centennial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797113314333,
+      "tag": "0001_seed_warehouses_and_kardex_guard",
+      "breakpoints": true
+    }
+  ]
+}

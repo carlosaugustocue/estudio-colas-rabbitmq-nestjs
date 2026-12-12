@@ -42,8 +42,8 @@ mensajes (eventos y comandos) o por RPC cuando necesitan una respuesta inmediata
 |---|---|---|---|
 | **api-gateway** | Punto de entrada único: valida JWT, aplica roles, rate limit, enruta, expone WebSocket para push | — (Redis) | BFF, Guards, Throttler, WS |
 | **auth** | Registro, login, refresh tokens, roles (`CUSTOMER`, `ADMIN`, `WAREHOUSE`), bloqueo por intentos fallidos | auth_db | JWT RS256, argon2, rotación de refresh token |
-| **catalog** | Libros, autores, editoriales, categorías, búsqueda | catalog_db | CQRS ligero, eventos `book.*` |
-| **inventory** | Stock por bodega, **reservas con expiración**, kardex (movimientos), alertas de stock bajo | inventory_db | Bloqueo optimista, mensajes retrasados (TTL) |
+| **catalog** | Libros, autores, editoriales, categorías, búsqueda | catalog_db | Bloqueo optimista (versión), eventos `book.*` con el estado completo |
+| **inventory** | Stock por bodega, **reservas con expiración**, kardex (movimientos), alertas de stock bajo | inventory_db | Copia local por eventos, inbox (idempotencia), UPDATE condicional, mensajes retrasados (TTL) |
 | **orders** | Carrito, checkout, ciclo de vida del pedido, **orquestador de la saga** | orders_db (+ Redis) | Saga orquestada, Outbox, máquina de estados |
 | **promotions** | Cupones, % por categoría, 2x1, combos, límite de usos por cliente, vigencias | promotions_db | RPC request/reply, motor de reglas |
 | **payments** | **Independiente**: intentos de pago, idempotencia, reintentos, reembolsos, conciliación, webhooks firmados | payments_db | Idempotency key, Circuit breaker, Inbox, HMAC |
@@ -213,9 +213,24 @@ estudio-colas-rabbitmq-nestjs/
 |---|---|---|
 | **0. Fundaciones** | Monorepo, docker-compose (RabbitMQ, Postgres, Redis, Mailpit), libs base | Panel RabbitMQ en `:15672` |
 | **1. Identidad** | auth + api-gateway con JWT y roles | `scripts/smoke-auth.sh`: registro, login, roles, rotación de tokens, rate limit |
-| **2. Catálogo e inventario** | CRUD de libros, stock por bodega, eventos `book.*` | Crear libro → inventario lo registra por evento |
+| **2. Catálogo e inventario** | CRUD de libros, stock por bodega, kardex, eventos `book.*` y `stock.low` | `scripts/smoke-catalog.sh`: evento → inventario, concurrencia, duplicados, desorden, DLQ |
 | **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | Compra completa con tarjeta `4242…` |
 | **4. Fallos de pago** | Reintentos, DLQ, circuit breaker, idempotencia, expiración, reembolsos | Probar cada tarjeta de fallo y ver las colas |
 | **5. Promociones** | Cupones y reglas, RPC desde orders | Checkout con descuento |
 | **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
 | **7. Producción** | Outbox completo, tracing, métricas, tests e2e, hardening | Traza de un pedido en Jaeger |
+
+---
+
+## 10. Decisiones de la fase 2
+
+- **El evento lleva el estado completo** (`book.created/updated/deactivated/reactivated`): inventory guarda su propia copia del libro sin llamar nunca a catalog. Si catalog se cae, inventory sigue funcionando.
+- **Versión en cada evento**: los mensajes pueden llegar desordenados (varios en vuelo a la vez, reintentos). inventory solo aplica una foto si su versión es mayor que la guardada.
+- **Inbox**: el `messageId` se guarda en `processed_messages` en la misma transacción que el cambio. Si RabbitMQ entrega el mismo mensaje dos veces, la segunda no hace nada.
+- **Cola quorum con límite de entregas**: un error pasajero se reintenta (requeue); un mensaje que falla 5 veces va a la DLQ. Uno inválido va directo a la DLQ. La espera progresiva (backoff) llega en la fase 4.
+- **Stock sin carreras**: el movimiento bloquea la fila del libro (`SELECT … FOR UPDATE`) y descuenta con un `UPDATE` condicional (`on_hand + delta >= reserved`). Los `CHECK` de la tabla son la última defensa.
+- **Kardex de solo inserción**: un trigger impide editar o borrar movimientos; un error se corrige con un ajuste.
+- **Composición en el gateway**: `GET /books` pide los libros a catalog y la disponibilidad a inventory. Si inventory no responde en 1,5 s, los libros salen con `availability: null` en lugar de fallar.
+- **Confianza interna**: los servicios vuelven a comprobar el rol del `actor` que manda el gateway, pero no pueden verificar que el gateway sea quien lo envía: cualquier servicio con acceso a RabbitMQ podría hacerse pasar por él. Se acepta en este proyecto de estudio; en producción se firmaría el actor (por ejemplo, reenviando el JWT).
+- **Pendiente**: la tabla inbox crece sin límite (hará falta limpiarla por antigüedad) y la búsqueda usa `ILIKE` sin índice de trigramas, suficiente para un catálogo pequeño.
+

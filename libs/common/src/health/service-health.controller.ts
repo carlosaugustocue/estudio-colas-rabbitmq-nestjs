@@ -8,18 +8,17 @@ import {
 } from '@nestjs/terminus';
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { sql } from 'drizzle-orm';
-import {
-  AUTH_DB,
-  type AuthDatabase,
-} from '../infrastructure/database/database.module.js';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { DATABASE } from '../database/postgres.module.js';
 
+/** /health de los servicios internos: RabbitMQ y su base de datos. */
 @Controller('health')
-export class HealthController {
+export class ServiceHealthController {
   constructor(
     private readonly health: HealthCheckService,
     private readonly indicators: HealthIndicatorService,
     private readonly amqp: AmqpConnection,
-    @Inject(AUTH_DB) private readonly db: AuthDatabase,
+    @Inject(DATABASE) private readonly db: NodePgDatabase,
   ) {}
 
   @Get()

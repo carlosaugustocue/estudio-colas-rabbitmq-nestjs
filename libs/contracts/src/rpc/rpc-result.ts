@@ -11,6 +11,9 @@ export const RPC_ERROR_CODES = [
   'INVALID_REFRESH_TOKEN',
   'NOT_FOUND',
   'FORBIDDEN',
+  /** Choque con el estado actual: ISBN repetido, versión desactualizada… */
+  'CONFLICT',
+  'INSUFFICIENT_STOCK',
   'INTERNAL',
 ] as const;
 

@@ -12,8 +12,8 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 |---|---|---|
 | 0 | Monorepo, infraestructura Docker, librerías base, gateway con health y ping | ✅ |
 | 1 | auth + JWT y roles en el gateway | ✅ |
-| 2 | Catálogo e inventario | ⏳ |
-| 3 | Pedido completo con saga y pagos | — |
+| 2 | Catálogo e inventario | ✅ |
+| 3 | Pedido completo con saga y pagos | ⏳ |
 | 4 | Fallos de pago, reintentos, DLQ, idempotencia | — |
 | 5 | Promociones | — |
 | 6 | Push y email | — |
@@ -31,7 +31,9 @@ pnpm install
 ./scripts/generate-env.sh   # crea .env (o añade las variables nuevas si ya existe)
 ./scripts/generate-jwt-keys.sh  # llaves RSA para firmar los JWT (solo la primera vez)
 pnpm infra:up               # RabbitMQ, Postgres, Redis, Mailpit
-pnpm start:auth             # servicio auth (en otra terminal)
+pnpm start:auth             # cada servicio en su propia terminal
+pnpm start:catalog
+pnpm start:inventory
 pnpm start:gateway          # api-gateway
 ```
 
@@ -71,6 +73,25 @@ El primer admin se crea al arrancar `auth` con `AUTH_BOOTSTRAP_ADMIN_EMAIL` y `A
 
 `./scripts/smoke-auth.sh` recorre todos estos flujos contra el sistema en marcha (espera un minuto entre ejecuciones por el rate limit).
 
+## API (fase 2)
+
+| Método y ruta | Acceso | Qué hace |
+|---|---|---|
+| `GET /api/books?q=&category=&page=&pageSize=` | público | Busca libros activos (título, autor o ISBN) y añade su disponibilidad |
+| `GET /api/books/:id` | público | Un libro activo con su disponibilidad |
+| `POST /api/books` | solo ADMIN | Crea un libro (ISBN-13 validado, precio en centavos) |
+| `PATCH /api/books/:id` | solo ADMIN | `{ version, changes }`: si la versión no es la actual → 409 |
+| `PATCH /api/books/:id/status` | solo ADMIN | `{ version, active }`: desactiva o reactiva |
+| `GET /api/admin/books`, `GET /api/admin/books/:id` | solo ADMIN | Igual que las públicas, pero incluye los desactivados |
+| `GET /api/inventory/warehouses` | WAREHOUSE o ADMIN | Bodegas |
+| `GET /api/inventory/books/:id` | WAREHOUSE o ADMIN | Stock por bodega |
+| `POST /api/inventory/books/:id/movements` | WAREHOUSE o ADMIN | `RECEIPT`, `WRITE_OFF` o `ADJUSTMENT`; nunca deja el stock negativo |
+| `GET /api/inventory/books/:id/movements` | WAREHOUSE o ADMIN | Kardex paginado |
+
+Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `book.deactivated` y `book.reactivated`; inventory los consume en la cola `inventory.catalog-books` y publica `stock.low` al bajar del umbral (3 unidades).
+
+`./scripts/smoke-catalog.sh` prueba la fase de punta a punta: el evento que registra el libro en inventario, el bloqueo optimista, 8 bajas simultáneas con 5 en stock, el kardex inmutable, `stock.low`, y mensajes duplicados, desordenados y corruptos inyectados en RabbitMQ.
+
 ## Comandos
 
 | Comando | Qué hace |
@@ -78,8 +99,8 @@ El primer admin se crea al arrancar `auth` con `AUTH_BOOTSTRAP_ADMIN_EMAIL` y `A
 | `pnpm test` | Tests unitarios (Vitest) |
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
-| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`) |
-| `pnpm db:generate:auth` | Genera una migración SQL tras cambiar el esquema de auth |
+| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`) |
+| `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
 
 ## Estructura
@@ -87,9 +108,11 @@ El primer admin se crea al arrancar `auth` con `AUTH_BOOTSTRAP_ADMIN_EMAIL` y `A
 ```
 apps/api-gateway     Entrada HTTP: verifica JWT, aplica roles y rate limit, habla con los servicios por RPC
 apps/auth            Usuarios, contraseñas (argon2id), JWT RS256, refresh tokens rotativos
+apps/catalog         Libros: alta, edición con bloqueo optimista, búsqueda, eventos book.*
+apps/inventory       Stock por bodega, kardex, copia local de libros por eventos, stock.low
 libs/contracts       Exchanges, metadatos de mensajes y contratos de eventos (Zod)
-libs/messaging       Conexión RabbitMQ, publicador, metadatos, DLQ
-libs/common          Validación de entorno y logs estructurados
+libs/messaging       Conexión RabbitMQ, publicador, metadatos, DLQ, colas quorum, helpers RPC
+libs/common          Validación de entorno, logs, conexión a Postgres, /health y arranque de servicios
 infra/rabbitmq       init.sh: vhost, exchanges y un usuario por servicio
 infra/postgres       Una base y un rol por servicio, aislados entre sí
 ```
@@ -111,3 +134,11 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Refresh tokens**: opacos, de 256 bits, guardados solo como hash. Se rotan en cada uso, y si se reutiliza uno viejo se revoca toda la sesión.
 - **Defensa en profundidad**: auth vuelve a validar cada mensaje y a comprobar en su base que quien cambia roles es ADMIN. Un admin no puede cambiar su propio rol.
 - **Peticiones RPC con expiración**: si auth no responde en 5 s, RabbitMQ descarta la petición y el gateway devuelve 503.
+
+## Seguridad de la fase 2
+
+- **Roles en dos capas**: el gateway filtra por rol y cada servicio vuelve a comprobar el rol del `actor` (catálogo: ADMIN; bodega: WAREHOUSE o ADMIN).
+- **Validación en ambos lados** con los mismos esquemas Zod: ISBN con dígito de control, precios enteros en centavos, cantidades acotadas y motivo obligatorio para bajas y ajustes.
+- **Búsqueda segura**: consultas parametrizadas, y los comodines `%` y `_` del usuario se escapan.
+- **Integridad del stock en la base**: `CHECK` contra stock negativo o reservas mayores que el stock, y kardex protegido con un trigger.
+

@@ -4,7 +4,7 @@ import type {
   RefreshTokenRecord,
   RefreshTokenRepository,
 } from '../../domain/ports.js';
-import { AUTH_DB, type AuthDatabase } from './database.module.js';
+import { AUTH_DB, type AuthDatabase } from './auth-database.js';
 import { refreshTokens } from './schema.js';
 
 @Injectable()

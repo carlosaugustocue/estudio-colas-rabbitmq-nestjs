@@ -1,7 +1,7 @@
 {
   "name": "bookstore",
   "version": "0.0.1",
-  "description": "Librer\u00eda online: microservicios NestJS + RabbitMQ (proyecto de estudio)",
+  "description": "Librería online: microservicios NestJS + RabbitMQ (proyecto de estudio)",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -25,7 +25,11 @@
     "typecheck": "tsc -p tsconfig.spec.json",
     "start:auth": "nest start auth --watch",
     "jwt:keys": "./scripts/generate-jwt-keys.sh",
-    "db:generate:auth": "drizzle-kit generate --config apps/auth/drizzle.config.ts"
+    "db:generate:auth": "drizzle-kit generate --config apps/auth/drizzle.config.ts",
+    "start:catalog": "nest start catalog --watch",
+    "start:inventory": "nest start inventory --watch",
+    "db:generate:catalog": "drizzle-kit generate --config apps/catalog/drizzle.config.ts",
+    "db:generate:inventory": "drizzle-kit generate --config apps/inventory/drizzle.config.ts"
   },
   "dependencies": {
     "@golevelup/nestjs-rabbitmq": "^9.3.0",

@@ -23,6 +23,8 @@ const STATUS_BY_CODE: Record<RpcErrorCode, HttpStatus> = {
   EMAIL_TAKEN: HttpStatus.CONFLICT,
   FORBIDDEN: HttpStatus.FORBIDDEN,
   NOT_FOUND: HttpStatus.NOT_FOUND,
+  CONFLICT: HttpStatus.CONFLICT,
+  INSUFFICIENT_STOCK: HttpStatus.CONFLICT,
   INTERNAL: HttpStatus.INTERNAL_SERVER_ERROR,
 };
 
@@ -40,6 +42,7 @@ export class RpcClient {
     routingKey: string,
     payload: object,
     correlationId?: string,
+    timeoutMs = RPC_TIMEOUT_MS,
   ): Promise<T> {
     let result: RpcResult<T>;
     try {
@@ -47,9 +50,9 @@ export class RpcClient {
         exchange: EXCHANGES.RPC,
         routingKey,
         payload,
-        timeout: RPC_TIMEOUT_MS,
+        timeout: timeoutMs,
         // Si nadie la atiende a tiempo, RabbitMQ la descarta: nadie procesará una petición que ya expiró.
-        expiration: RPC_TIMEOUT_MS,
+        expiration: timeoutMs,
         headers: correlationId
           ? { [MESSAGE_HEADERS.CORRELATION_ID]: correlationId }
           : {},

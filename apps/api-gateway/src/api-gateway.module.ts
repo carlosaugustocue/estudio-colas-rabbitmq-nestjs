@@ -10,8 +10,10 @@ import {
   SystemPingConsumer,
 } from './diagnostics/system-ping.consumer.js';
 import { GatewayAuthModule } from './auth/auth.module.js';
+import { CatalogGatewayModule } from './catalog/catalog-gateway.module.js';
 import { HealthController } from './health/health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
+import { RpcModule } from './rpc/rpc.module.js';
 
 /** Las rutas de diagnóstico no se registran en producción. */
 @Module({})
@@ -40,7 +42,9 @@ class DiagnosticsModule {
     }),
     RedisModule,
     TerminusModule,
+    RpcModule,
     GatewayAuthModule,
+    CatalogGatewayModule,
     DiagnosticsModule.register(),
   ],
   controllers: [HealthController],

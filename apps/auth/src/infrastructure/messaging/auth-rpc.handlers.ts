@@ -1,36 +1,24 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RabbitRPC } from '@golevelup/nestjs-rabbitmq';
 import type { ConsumeMessage } from 'amqplib';
-import type { z } from 'zod';
 import {
   AUTH_RPC,
-  EXCHANGES,
-  MESSAGE_HEADERS,
   changeRoleRequestSchema,
   getUserRequestSchema,
   loginRequestSchema,
   refreshRequestSchema,
   registerRequestSchema,
-  rpcFail,
   type AuthSession,
   type PublicUser,
   type RpcResult,
   type TokenPair,
 } from '@bookstore/contracts';
+import {
+  correlationIdOf,
+  handleRpc,
+  rpcSubscription,
+} from '@bookstore/messaging';
 import { AuthService } from '../../domain/auth.service.js';
-
-const rpcQueue = (routingKey: string) => ({
-  exchange: EXCHANGES.RPC,
-  routingKey,
-  queue: `auth.rpc.${routingKey.replace('auth.', '')}`,
-  queueOptions: { durable: true },
-});
-
-const correlationOf = (msg: ConsumeMessage): string | undefined => {
-  const value: unknown =
-    msg.properties.headers?.[MESSAGE_HEADERS.CORRELATION_ID];
-  return typeof value === 'string' ? value : undefined;
-};
 
 /**
  * Puerta de entrada RPC del servicio. Vuelve a validar cada petición aunque
@@ -42,76 +30,75 @@ export class AuthRpcHandlers {
 
   constructor(private readonly auth: AuthService) {}
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.REGISTER))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.REGISTER))
   register(
     payload: unknown,
     msg: ConsumeMessage,
   ): Promise<RpcResult<AuthSession>> {
-    return this.run(AUTH_RPC.REGISTER, registerRequestSchema, payload, (req) =>
-      this.auth.register(req, correlationOf(msg)),
+    return handleRpc(
+      this.logger,
+      AUTH_RPC.REGISTER,
+      registerRequestSchema,
+      payload,
+      (req) => this.auth.register(req, correlationIdOf(msg)),
     );
   }
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.LOGIN))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.LOGIN))
   login(payload: unknown): Promise<RpcResult<AuthSession>> {
-    return this.run(AUTH_RPC.LOGIN, loginRequestSchema, payload, (req) =>
-      this.auth.login(req),
+    return handleRpc(
+      this.logger,
+      AUTH_RPC.LOGIN,
+      loginRequestSchema,
+      payload,
+      (req) => this.auth.login(req),
     );
   }
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.REFRESH))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.REFRESH))
   refresh(payload: unknown): Promise<RpcResult<TokenPair>> {
-    return this.run(AUTH_RPC.REFRESH, refreshRequestSchema, payload, (req) =>
-      this.auth.refresh(req),
+    return handleRpc(
+      this.logger,
+      AUTH_RPC.REFRESH,
+      refreshRequestSchema,
+      payload,
+      (req) => this.auth.refresh(req),
     );
   }
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.LOGOUT))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.LOGOUT))
   logout(payload: unknown): Promise<RpcResult<{ loggedOut: true }>> {
-    return this.run(AUTH_RPC.LOGOUT, refreshRequestSchema, payload, (req) =>
-      this.auth.logout(req),
+    return handleRpc(
+      this.logger,
+      AUTH_RPC.LOGOUT,
+      refreshRequestSchema,
+      payload,
+      (req) => this.auth.logout(req),
     );
   }
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.GET_USER))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.GET_USER))
   getUser(payload: unknown): Promise<RpcResult<PublicUser>> {
-    return this.run(AUTH_RPC.GET_USER, getUserRequestSchema, payload, (req) =>
-      this.auth.getUser(req),
+    return handleRpc(
+      this.logger,
+      AUTH_RPC.GET_USER,
+      getUserRequestSchema,
+      payload,
+      (req) => this.auth.getUser(req),
     );
   }
 
-  @RabbitRPC(rpcQueue(AUTH_RPC.CHANGE_ROLE))
+  @RabbitRPC(rpcSubscription(AUTH_RPC.CHANGE_ROLE))
   changeRole(
     payload: unknown,
     msg: ConsumeMessage,
   ): Promise<RpcResult<PublicUser>> {
-    return this.run(
+    return handleRpc(
+      this.logger,
       AUTH_RPC.CHANGE_ROLE,
       changeRoleRequestSchema,
       payload,
-      (req) => this.auth.changeRole(req, correlationOf(msg)),
+      (req) => this.auth.changeRole(req, correlationIdOf(msg)),
     );
-  }
-
-  private async run<S extends z.ZodType, R>(
-    operation: string,
-    schema: S,
-    payload: unknown,
-    action: (req: z.infer<S>) => Promise<RpcResult<R>>,
-  ): Promise<RpcResult<R>> {
-    const parsed = schema.safeParse(payload);
-    if (!parsed.success) {
-      return rpcFail('VALIDATION_FAILED', 'Datos inválidos');
-    }
-    try {
-      return await action(parsed.data);
-    } catch (error: unknown) {
-      this.logger.error({
-        msg: 'Error inesperado en RPC',
-        operation,
-        err: error,
-      });
-      return rpcFail('INTERNAL', 'Error interno');
-    }
   }
 }

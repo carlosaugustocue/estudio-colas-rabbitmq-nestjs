@@ -3,7 +3,6 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
-import { RpcClient } from '../rpc/rpc-client.js';
 import { AuthController } from './auth.controller.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { JWT_VERIFIER, JwtVerifier } from './jwt-verifier.js';
@@ -18,7 +17,6 @@ import { UsersController } from './users.controller.js';
   ],
   controllers: [AuthController, UsersController],
   providers: [
-    RpcClient,
     {
       provide: JWT_VERIFIER,
       inject: [ConfigService],
