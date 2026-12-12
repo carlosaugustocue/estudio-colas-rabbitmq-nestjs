@@ -17,3 +17,6 @@ coverage/
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Llaves JWT
+secrets/

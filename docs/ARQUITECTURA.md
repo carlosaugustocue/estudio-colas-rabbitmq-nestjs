@@ -169,10 +169,10 @@ REJECTED     EXPIRED        PAYMENT_FAILED   CANCELLED → REFUNDED
 |---|---|
 | Framework | NestJS 11 (monorepo `apps/` + `libs/`) |
 | Mensajería | RabbitMQ 4 + `@golevelup/nestjs-rabbitmq` |
-| Base de datos | PostgreSQL 17 (una por servicio) + Prisma |
+| Base de datos | PostgreSQL 17 (una por servicio) + Drizzle ORM (migraciones SQL versionadas) |
 | Caché | Redis 7 |
 | Email | Mailpit |
-| Docs API | Swagger / OpenAPI |
+| Docs API | Swagger / OpenAPI (fase 7; mientras tanto, `scripts/smoke-*.sh` documenta y prueba cada flujo) |
 | Observabilidad | Pino (logs JSON), OpenTelemetry → Jaeger, Prometheus + Grafana |
 | Tests | Jest (unit), Supertest + Testcontainers (e2e) |
 | Orquestación local | Docker Compose |
@@ -212,7 +212,7 @@ estudio-colas-rabbitmq-nestjs/
 | Fase | Entregable | Se puede ver funcionando |
 |---|---|---|
 | **0. Fundaciones** | Monorepo, docker-compose (RabbitMQ, Postgres, Redis, Mailpit), libs base | Panel RabbitMQ en `:15672` |
-| **1. Identidad** | auth + api-gateway con JWT y roles | Registro/login en Swagger |
+| **1. Identidad** | auth + api-gateway con JWT y roles | `scripts/smoke-auth.sh`: registro, login, roles, rotación de tokens, rate limit |
 | **2. Catálogo e inventario** | CRUD de libros, stock por bodega, eventos `book.*` | Crear libro → inventario lo registra por evento |
 | **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | Compra completa con tarjeta `4242…` |
 | **4. Fallos de pago** | Reintentos, DLQ, circuit breaker, idempotencia, expiración, reembolsos | Probar cada tarjeta de fallo y ver las colas |

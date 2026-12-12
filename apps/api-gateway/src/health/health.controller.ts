@@ -8,8 +8,10 @@ import {
 } from '@nestjs/terminus';
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import type { Redis } from 'ioredis';
+import { Public } from '../auth/decorators.js';
 import { REDIS_CLIENT } from '../redis/redis.module.js';
 
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(

@@ -34,6 +34,8 @@ export interface MessageMetadata {
 
 /** Nombres de los headers AMQP propios del proyecto. */
 export const MESSAGE_HEADERS = {
+  /** En RPC, la propiedad AMQP correlationId la usa la librería para emparejar la respuesta; el trazado viaja aquí. */
+  CORRELATION_ID: 'x-correlation-id',
   CAUSATION_ID: 'x-causation-id',
   SCHEMA_VERSION: 'x-schema-version',
   OCCURRED_AT: 'x-occurred-at',

@@ -1,0 +1,135 @@
+import { randomUUID } from 'node:crypto';
+import type { AccessTokenClaims, Role } from '@bookstore/contracts';
+import {
+  EmailTakenError,
+  type AuthEventsPublisher,
+  type Clock,
+  type NewUser,
+  type PasswordHasher,
+  type RefreshTokenRecord,
+  type RefreshTokenRepository,
+  type TokenIssuer,
+  type UserRecord,
+  type UsersRepository,
+} from '../ports.js';
+
+/** Implementaciones en memoria de los puertos, solo para tests. */
+export class InMemoryUsers implements UsersRepository {
+  readonly rows = new Map<string, UserRecord>();
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    return [...this.rows.values()].find((u) => u.email === email) ?? null;
+  }
+  async findById(id: string): Promise<UserRecord | null> {
+    return this.rows.get(id) ?? null;
+  }
+  async create(user: NewUser): Promise<UserRecord> {
+    if (await this.findByEmail(user.email)) throw new EmailTakenError();
+    const row: UserRecord = {
+      ...user,
+      id: randomUUID(),
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    };
+    this.rows.set(row.id, row);
+    return row;
+  }
+  async setLoginFailures(
+    id: string,
+    attempts: number,
+    lockedUntil: Date | null,
+  ): Promise<void> {
+    const row = this.rows.get(id);
+    if (row)
+      this.rows.set(id, { ...row, failedLoginAttempts: attempts, lockedUntil });
+  }
+  async updateRole(id: string, role: Role): Promise<void> {
+    const row = this.rows.get(id);
+    if (row) this.rows.set(id, { ...row, role });
+  }
+  async countByRole(role: Role): Promise<number> {
+    return [...this.rows.values()].filter((u) => u.role === role).length;
+  }
+}
+
+export class InMemoryRefreshTokens implements RefreshTokenRepository {
+  readonly rows = new Map<string, RefreshTokenRecord & { tokenHash: string }>();
+
+  async create(t: {
+    userId: string;
+    tokenHash: string;
+    familyId: string;
+    expiresAt: Date;
+  }): Promise<void> {
+    const id = randomUUID();
+    this.rows.set(id, { ...t, id, revokedAt: null });
+  }
+  async findByHash(tokenHash: string): Promise<RefreshTokenRecord | null> {
+    return (
+      [...this.rows.values()].find((t) => t.tokenHash === tokenHash) ?? null
+    );
+  }
+  async revokeIfActive(id: string, at: Date): Promise<boolean> {
+    const row = this.rows.get(id);
+    if (!row || row.revokedAt) return false;
+    this.rows.set(id, { ...row, revokedAt: at });
+    return true;
+  }
+  async revokeFamily(familyId: string, at: Date): Promise<void> {
+    for (const [id, row] of this.rows) {
+      if (row.familyId === familyId && !row.revokedAt)
+        this.rows.set(id, { ...row, revokedAt: at });
+    }
+  }
+}
+
+/** "Hash" reversible y obvio: suficiente para probar la lógica, nunca para producción. */
+export class FakeHasher implements PasswordHasher {
+  readonly verifyCalls: string[] = [];
+  async hash(password: string): Promise<string> {
+    return `hashed:${password}`;
+  }
+  async verify(hash: string, password: string): Promise<boolean> {
+    this.verifyCalls.push(hash);
+    return hash === `hashed:${password}`;
+  }
+}
+
+export class FakeTokens implements TokenIssuer {
+  private counter = 0;
+  async signAccessToken(
+    claims: AccessTokenClaims,
+  ): Promise<{ token: string; expiresIn: number }> {
+    return { token: `access:${claims.sub}:${claims.role}`, expiresIn: 900 };
+  }
+  newRefreshToken(): { token: string; hash: string } {
+    this.counter += 1;
+    const token = `refresh-${this.counter}-${'x'.repeat(40)}`;
+    return { token, hash: this.hashRefreshToken(token) };
+  }
+  hashRefreshToken(token: string): string {
+    return `h(${token})`;
+  }
+}
+
+export class RecordingEvents implements AuthEventsPublisher {
+  readonly registered: string[] = [];
+  readonly roleChanges: { userId: string; newRole: Role }[] = [];
+  async userRegistered(user: UserRecord): Promise<void> {
+    this.registered.push(user.id);
+  }
+  async roleChanged(change: { userId: string; newRole: Role }): Promise<void> {
+    this.roleChanges.push({ userId: change.userId, newRole: change.newRole });
+  }
+}
+
+export class FakeClock implements Clock {
+  constructor(private current = new Date('2026-06-01T12:00:00Z')) {}
+  now(): Date {
+    return this.current;
+  }
+  advance(ms: number): void {
+    this.current = new Date(this.current.getTime() + ms);
+  }
+}

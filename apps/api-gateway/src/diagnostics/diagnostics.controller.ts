@@ -6,6 +6,7 @@ import {
   SYSTEM_PING_SCHEMA_VERSION,
 } from '@bookstore/contracts';
 import { EventPublisher } from '@bookstore/messaging';
+import { Public } from '../auth/decorators.js';
 
 export interface PingAccepted {
   messageId: string;
@@ -13,6 +14,7 @@ export interface PingAccepted {
 }
 
 /** Solo existe fuera de producción (ver DiagnosticsModule). */
+@Public()
 @Controller('diagnostics')
 export class DiagnosticsController {
   constructor(private readonly publisher: EventPublisher) {}

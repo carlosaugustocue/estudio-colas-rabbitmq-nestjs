@@ -10,6 +10,7 @@ export const gatewayEnvSchema = baseEnvSchema
   .extend(redisEnvSchema.shape)
   .extend({
     RABBITMQ_GATEWAY_PASSWORD: z.string().min(16),
+    JWT_PUBLIC_KEY_PATH: z.string().min(1),
     GATEWAY_PORT: z.coerce.number().int().positive().default(3000),
     CORS_ORIGINS: z
       .string()

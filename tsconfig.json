@@ -49,6 +49,9 @@
       "path": "./apps/api-gateway/tsconfig.app.json"
     },
     {
+      "path": "./apps/auth/tsconfig.app.json"
+    },
+    {
       "path": "./tsconfig.spec.json"
     }
   ]

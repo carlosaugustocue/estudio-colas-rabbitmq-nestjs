@@ -9,6 +9,7 @@ import {
   SYSTEM_PING_QUEUE,
   SystemPingConsumer,
 } from './diagnostics/system-ping.consumer.js';
+import { GatewayAuthModule } from './auth/auth.module.js';
 import { HealthController } from './health/health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
 
@@ -39,6 +40,7 @@ class DiagnosticsModule {
     }),
     RedisModule,
     TerminusModule,
+    GatewayAuthModule,
     DiagnosticsModule.register(),
   ],
   controllers: [HealthController],
