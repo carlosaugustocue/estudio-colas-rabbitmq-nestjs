@@ -1,6 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, count, eq, inArray, sql } from 'drizzle-orm';
-import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DATABASE } from '@bookstore/common';
 import type {
   Availability,
@@ -18,14 +17,14 @@ import type {
   SnapshotOutcome,
 } from '../../domain/ports.js';
 import * as schema from './schema.js';
+import {
+  claimInbox,
+  loadBookStock,
+  type InventoryDb,
+  type Tx,
+} from './stock-queries.js';
 
-const { books, processedMessages, stockLevels, stockMovements, warehouses } =
-  schema;
-
-type InventoryDb = NodePgDatabase<typeof schema>;
-type Tx = Parameters<Parameters<InventoryDb['transaction']>[0]>[0];
-type Executor = InventoryDb | Tx;
-type BookRow = typeof books.$inferSelect;
+const { books, stockLevels, stockMovements, warehouses } = schema;
 
 /** Un movimiento rechazado: se lanza dentro de la transacción para deshacerla. */
 class MovementRejected extends Error {
@@ -61,12 +60,7 @@ export class DrizzleInventoryRepository implements InventoryRepository {
   ): Promise<SnapshotOutcome> {
     return this.db.transaction(async (tx) => {
       // 1) Idempotencia: si el mensaje ya estaba en el inbox, no se hace nada.
-      const fresh = await tx
-        .insert(processedMessages)
-        .values(inbox)
-        .onConflictDoNothing()
-        .returning({ messageId: processedMessages.messageId });
-      if (fresh.length === 0) {
+      if (!(await claimInbox(tx, inbox))) {
         return 'duplicate';
       }
 
@@ -121,7 +115,7 @@ export class DrizzleInventoryRepository implements InventoryRepository {
       .select()
       .from(books)
       .where(eq(books.bookId, bookId));
-    return book ? this.loadStock(this.db, book) : null;
+    return book ? loadBookStock(this.db, book) : null;
   }
 
   async listMovements(
@@ -203,7 +197,7 @@ export class DrizzleInventoryRepository implements InventoryRepository {
       .insert(stockLevels)
       .values({ bookId: m.bookId, warehouseId: warehouse.id })
       .onConflictDoNothing();
-    const before = await this.loadStock(tx, book);
+    const before = await loadBookStock(tx, book);
 
     // UPDATE condicional: solo se aplica si no deja menos de lo reservado.
     const [level] = await tx
@@ -249,34 +243,7 @@ export class DrizzleInventoryRepository implements InventoryRepository {
       kind: 'recorded',
       movement: toMovement(movement, warehouse.code),
       availableBefore: before.totalAvailable,
-      stock: await this.loadStock(tx, book),
-    };
-  }
-
-  private async loadStock(db: Executor, book: BookRow): Promise<BookStock> {
-    const levels = await db
-      .select({
-        warehouseCode: warehouses.code,
-        warehouseName: warehouses.name,
-        onHand: stockLevels.onHand,
-        reserved: stockLevels.reserved,
-      })
-      .from(stockLevels)
-      .innerJoin(warehouses, eq(warehouses.id, stockLevels.warehouseId))
-      .where(eq(stockLevels.bookId, book.bookId))
-      .orderBy(asc(warehouses.code));
-    const withAvailable = levels.map((l) => ({
-      ...l,
-      available: l.onHand - l.reserved,
-    }));
-    return {
-      bookId: book.bookId,
-      isbn: book.isbn,
-      title: book.title,
-      sellable: book.sellable,
-      lowStockThreshold: book.lowStockThreshold,
-      totalAvailable: withAvailable.reduce((sum, l) => sum + l.available, 0),
-      warehouses: withAvailable,
+      stock: await loadBookStock(tx, book),
     };
   }
 }

@@ -10,8 +10,13 @@ import { Logger } from 'nestjs-pino';
 export async function bootstrapInternalService(
   module: Type<unknown>,
   portEnvKey: string,
+  options: { rawBody?: boolean } = {},
 ): Promise<void> {
-  const app = await NestFactory.create(module, { bufferLogs: true });
+  // rawBody: guarda el cuerpo tal como llegó, necesario para verificar firmas HMAC.
+  const app = await NestFactory.create(module, {
+    bufferLogs: true,
+    rawBody: options.rawBody ?? false,
+  });
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();
   await app.listen(

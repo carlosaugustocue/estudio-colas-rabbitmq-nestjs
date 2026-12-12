@@ -15,6 +15,13 @@
       "when": 1797113314333,
       "tag": "0001_seed_warehouses_and_kardex_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797114903676,
+      "tag": "0002_careless_shen",
+      "breakpoints": true
     }
   ]
 }

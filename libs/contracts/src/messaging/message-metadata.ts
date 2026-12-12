@@ -40,3 +40,9 @@ export const MESSAGE_HEADERS = {
   SCHEMA_VERSION: 'x-schema-version',
   OCCURRED_AT: 'x-occurred-at',
 } as const;
+
+/** Datos de trazado que un servicio pasa al publicar un mensaje provocado por otro. */
+export interface MessageTrace {
+  correlationId?: string;
+  causationId?: string;
+}

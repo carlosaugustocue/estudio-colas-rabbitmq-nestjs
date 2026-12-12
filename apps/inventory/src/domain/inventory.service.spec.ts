@@ -5,11 +5,8 @@ import type {
   Movement,
   RpcResult,
 } from '@bookstore/contracts';
-import {
-  InventoryService,
-  crossedLowThreshold,
-  signedQuantity,
-} from './inventory.service.js';
+import { InventoryService, signedQuantity } from './inventory.service.js';
+import { crossedLowThreshold } from './stock-alerts.js';
 import {
   InMemoryInventory,
   RecordingInventoryEvents,

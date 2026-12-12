@@ -29,7 +29,12 @@
     "start:catalog": "nest start catalog --watch",
     "start:inventory": "nest start inventory --watch",
     "db:generate:catalog": "drizzle-kit generate --config apps/catalog/drizzle.config.ts",
-    "db:generate:inventory": "drizzle-kit generate --config apps/inventory/drizzle.config.ts"
+    "db:generate:inventory": "drizzle-kit generate --config apps/inventory/drizzle.config.ts",
+    "start:orders": "nest start orders --watch",
+    "start:payments": "nest start payments --watch",
+    "start:gateway-simulator": "nest start payment-gateway-simulator --watch",
+    "db:generate:orders": "drizzle-kit generate --config apps/orders/drizzle.config.ts",
+    "db:generate:payments": "drizzle-kit generate --config apps/payments/drizzle.config.ts"
   },
   "dependencies": {
     "@golevelup/nestjs-rabbitmq": "^9.3.0",

@@ -214,7 +214,7 @@ estudio-colas-rabbitmq-nestjs/
 | **0. Fundaciones** | Monorepo, docker-compose (RabbitMQ, Postgres, Redis, Mailpit), libs base | Panel RabbitMQ en `:15672` |
 | **1. Identidad** | auth + api-gateway con JWT y roles | `scripts/smoke-auth.sh`: registro, login, roles, rotación de tokens, rate limit |
 | **2. Catálogo e inventario** | CRUD de libros, stock por bodega, kardex, eventos `book.*` y `stock.low` | `scripts/smoke-catalog.sh`: evento → inventario, concurrencia, duplicados, desorden, DLQ |
-| **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | Compra completa con tarjeta `4242…` |
+| **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | `scripts/smoke-checkout.sh`: compra aprobada, pago rechazado con compensación, sin stock, webhook duplicado |
 | **4. Fallos de pago** | Reintentos, DLQ, circuit breaker, idempotencia, expiración, reembolsos | Probar cada tarjeta de fallo y ver las colas |
 | **5. Promociones** | Cupones y reglas, RPC desde orders | Checkout con descuento |
 | **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
@@ -234,3 +234,17 @@ estudio-colas-rabbitmq-nestjs/
 - **Confianza interna**: los servicios vuelven a comprobar el rol del `actor` que manda el gateway, pero no pueden verificar que el gateway sea quien lo envía: cualquier servicio con acceso a RabbitMQ podría hacerse pasar por él. Se acepta en este proyecto de estudio; en producción se firmaría el actor (por ejemplo, reenviando el JWT).
 - **Pendiente**: la tabla inbox crece sin límite (hará falta limpiarla por antigüedad) y la búsqueda usa `ILIKE` sin índice de trigramas, suficiente para un catálogo pequeño.
 
+---
+
+## 11. Decisiones de la fase 3
+
+- **Saga orquestada por orders**: orders guarda el estado del pedido y decide el siguiente paso según la respuesta que llega (`stock.reserved` → cobrar; `payment.failed` → liberar la reserva). Inventory y payments no se conocen entre sí: solo responden a comandos.
+- **Comandos y eventos separados**: los comandos (`inventory.reserve`, `payment.charge`…) van por `bookstore.commands` a un único destinatario; las respuestas y anuncios (`stock.reserved`, `order.confirmed`…) van por `bookstore.events` a quien quiera escucharlos.
+- **Checkout asíncrono**: `POST /orders/checkout` responde 202 con el pedido `PENDING` en milisegundos; reservar, cobrar y confirmar ocurre por colas. El cliente consulta el pedido (en la fase 6 recibirá un push).
+- **Reserva todo o nada**: si falta un solo libro, no se aparta ninguno. Un pedido puede tomar unidades de varias bodegas (empieza por la que tiene más). Los libros se bloquean siempre en el mismo orden (por id) para evitar deadlocks entre dos compras simultáneas.
+- **Reserva → venta**: reservar sube `reserved`; confirmar descuenta `on_hand` y `reserved` y deja un movimiento `SALE` en el kardex; liberar solo baja `reserved`.
+- **"Cambiar estado y luego publicar"**: si RabbitMQ falla justo después de cambiar el estado, el mensaje se reintenta, la transición responde "ya estaba ahí" y el comando se vuelve a enviar. Por eso todos los que reciben comandos son idempotentes (inventory por `orderId` y estado de la reserva, payments por `orderId`). En orders no hace falta inbox: el estado del pedido ya dice qué se hizo. El patrón Outbox (fase 7) cerrará el hueco que queda: un fallo entre crear el pedido y enviar `inventory.reserve` lo deja en `PENDING`.
+- **Payments independiente**: no sabe qué es un libro. Recibe "cobra X por el pedido Y", llama a la pasarela por HTTP y espera el resultado por webhook, como con Stripe o Wompi. Si la pasarela no responde o da 5xx, el comando vuelve a la cola (hasta 5 entregas, luego DLQ); un 4xx (token inválido) es definitivo. Reintentos con espera, timeout, circuit breaker y reembolsos llegan en la fase 4.
+- **Fan-out del catálogo**: orders guarda su propia copia de los libros desde los mismos eventos `book.*` que usa inventory, en otra cola (`orders.catalog-books`). Basta la versión para ser idempotente.
+- **Carrito en Postgres** en lugar de Redis: sobrevive a reinicios, no necesita otro permiso y el checkout lo copia al pedido en la misma transacción.
+- **Pendiente**: las reservas vencen a los 15 min, pero todavía nadie las libera al vencer (fase 4, con un mensaje retrasado). Un pago aprobado que llega para un pedido ya cerrado solo se registra; el reembolso automático es de la fase 4.

@@ -1,0 +1,133 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import { z } from 'zod';
+import {
+  MAX_UNITS_PER_LINE,
+  ORDERS_RPC,
+  paginationSchema,
+  paymentTokenSchema,
+  type AccessTokenClaims,
+  type Cart,
+  type Order,
+  type OrderSummary,
+  type Page,
+  type Pagination,
+} from '@bookstore/contracts';
+import { CorrelationId, CurrentUser } from '../auth/decorators.js';
+import { actorOf } from '../catalog/books.controller.js';
+import { RpcClient } from '../rpc/rpc-client.js';
+
+const uuidParam = { schema: z.uuid() };
+
+const cartItemBodySchema = z.object({
+  quantity: z.number().int().min(0).max(MAX_UNITS_PER_LINE),
+});
+
+/** El cliente tokeniza la tarjeta directamente en la pasarela y solo nos manda el token. */
+const checkoutBodySchema = z.object({ paymentToken: paymentTokenSchema });
+
+/** Carrito del usuario autenticado (cualquier rol). */
+@Controller('cart')
+export class CartController {
+  constructor(private readonly rpc: RpcClient) {}
+
+  @Get()
+  get(
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Cart> {
+    return this.rpc.call(
+      ORDERS_RPC.GET_CART,
+      { actor: actorOf(user) },
+      correlationId,
+    );
+  }
+
+  /** quantity 0 quita el libro. PUT porque fija la cantidad (repetirlo da lo mismo). */
+  @Put('items/:bookId')
+  setItem(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('bookId', uuidParam) bookId: string,
+    @Body({ schema: cartItemBodySchema })
+    body: z.infer<typeof cartItemBodySchema>,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Cart> {
+    return this.rpc.call(
+      ORDERS_RPC.SET_CART_ITEM,
+      { actor: actorOf(user), bookId, quantity: body.quantity },
+      correlationId,
+    );
+  }
+
+  @Delete()
+  clear(
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Cart> {
+    return this.rpc.call(
+      ORDERS_RPC.CLEAR_CART,
+      { actor: actorOf(user) },
+      correlationId,
+    );
+  }
+}
+
+@Controller('orders')
+export class OrdersController {
+  constructor(private readonly rpc: RpcClient) {}
+
+  /**
+   * 202 Accepted: el pedido queda registrado (PENDING) y el resto ocurre por
+   * colas. El cliente consulta GET /orders/:id para ver cómo avanza.
+   */
+  @Post('checkout')
+  @HttpCode(HttpStatus.ACCEPTED)
+  checkout(
+    @CurrentUser() user: AccessTokenClaims,
+    @Body({ schema: checkoutBodySchema })
+    body: z.infer<typeof checkoutBodySchema>,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.rpc.call(
+      ORDERS_RPC.CHECKOUT,
+      { actor: actorOf(user), paymentToken: body.paymentToken },
+      correlationId,
+    );
+  }
+
+  @Get()
+  list(
+    @CurrentUser() user: AccessTokenClaims,
+    @Query({ schema: paginationSchema }) query: Pagination,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Page<OrderSummary>> {
+    return this.rpc.call(
+      ORDERS_RPC.LIST_ORDERS,
+      { actor: actorOf(user), ...query },
+      correlationId,
+    );
+  }
+
+  @Get(':id')
+  get(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) orderId: string,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.rpc.call(
+      ORDERS_RPC.GET_ORDER,
+      { actor: actorOf(user), orderId },
+      correlationId,
+    );
+  }
+}

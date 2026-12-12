@@ -116,3 +116,48 @@ export const processedMessages = pgTable(
   },
   (t) => [primaryKey({ columns: [t.messageId, t.consumer] })],
 );
+
+export const RESERVATION_STATUSES = [
+  'RESERVED',
+  'COMMITTED',
+  'RELEASED',
+] as const;
+export const reservationStatusEnum = pgEnum(
+  'reservation_status',
+  RESERVATION_STATUSES,
+);
+
+/** Unidades apartadas para un pedido. Una por pedido: el order_id es la clave. */
+export const reservations = pgTable('reservations', {
+  orderId: uuid('order_id').primaryKey(),
+  status: reservationStatusEnum('status').notNull().default('RESERVED'),
+  /** Al vencer, la reserva se libera (lo hace la fase 4 con un mensaje retrasado). */
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/** De qué bodega sale cada unidad reservada (un libro puede repartirse entre bodegas). */
+export const reservationItems = pgTable(
+  'reservation_items',
+  {
+    orderId: uuid('order_id')
+      .notNull()
+      .references(() => reservations.orderId),
+    bookId: uuid('book_id')
+      .notNull()
+      .references(() => books.bookId),
+    warehouseId: uuid('warehouse_id')
+      .notNull()
+      .references(() => warehouses.id),
+    quantity: integer('quantity').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.orderId, t.bookId, t.warehouseId] }),
+    check('reservation_items_quantity_positive', sql`${t.quantity} > 0`),
+  ],
+);

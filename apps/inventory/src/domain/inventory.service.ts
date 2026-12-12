@@ -24,6 +24,7 @@ import {
   type InventoryRepository,
   type SnapshotOutcome,
 } from './ports.js';
+import { publishLowStockAlerts } from './stock-alerts.js';
 
 /** Nombre del consumidor en la tabla inbox (un mismo mensaje lo pueden procesar varios). */
 export const CATALOG_BOOKS_CONSUMER = 'inventory.catalog-books';
@@ -36,15 +37,6 @@ const isStaff = (actor: Actor): boolean =>
 /** RECEIPT suma; WRITE_OFF resta; ADJUSTMENT ya trae su signo. */
 export function signedQuantity(movement: Movement): number {
   return movement.type === 'WRITE_OFF' ? -movement.quantity : movement.quantity;
-}
-
-/** Solo se alerta al cruzar el umbral hacia abajo, no en cada movimiento por debajo. */
-export function crossedLowThreshold(
-  before: number,
-  after: number,
-  threshold: number,
-): boolean {
-  return before > threshold && after <= threshold;
 }
 
 @Injectable()
@@ -98,10 +90,10 @@ export class InventoryService {
           `Stock insuficiente: hay ${outcome.available} unidades disponibles en esa bodega`,
         );
       case 'recorded':
-        await this.alertIfLow(
-          outcome.availableBefore,
-          outcome.stock,
-          correlationId,
+        await publishLowStockAlerts(
+          this.events,
+          [{ availableBefore: outcome.availableBefore, stock: outcome.stock }],
+          { correlationId },
         );
         return rpcOk({ movement: outcome.movement, stock: outcome.stock });
     }
@@ -144,30 +136,5 @@ export class InventoryService {
       return rpcFail('FORBIDDEN', STAFF_ONLY);
     }
     return rpcOk(await this.repository.listWarehouses());
-  }
-
-  private async alertIfLow(
-    availableBefore: number,
-    stock: BookStock,
-    correlationId?: string,
-  ): Promise<void> {
-    const crossed = crossedLowThreshold(
-      availableBefore,
-      stock.totalAvailable,
-      stock.lowStockThreshold,
-    );
-    if (!crossed || !stock.sellable) {
-      return;
-    }
-    await this.events.stockLow(
-      {
-        bookId: stock.bookId,
-        isbn: stock.isbn,
-        title: stock.title,
-        available: stock.totalAvailable,
-        threshold: stock.lowStockThreshold,
-      },
-      correlationId,
-    );
   }
 }

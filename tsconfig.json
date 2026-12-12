@@ -58,6 +58,15 @@
       "path": "./apps/inventory/tsconfig.app.json"
     },
     {
+      "path": "./apps/orders/tsconfig.app.json"
+    },
+    {
+      "path": "./apps/payments/tsconfig.app.json"
+    },
+    {
+      "path": "./apps/payment-gateway-simulator/tsconfig.app.json"
+    },
+    {
       "path": "./tsconfig.spec.json"
     }
   ]

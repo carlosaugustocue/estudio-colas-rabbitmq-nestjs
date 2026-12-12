@@ -27,7 +27,10 @@ export function resolveCorrelationId(
 }
 
 /** Logs JSON estructurados (legibles con pino-pretty en desarrollo), sin datos sensibles. */
-export function createLoggerModule(service: ServiceName): DynamicModule {
+/** `service` aparece en cada línea de log: un servicio del sistema o un externo simulado. */
+export function createLoggerModule(
+  service: ServiceName | 'payment-gateway-simulator',
+): DynamicModule {
   return LoggerModule.forRootAsync({
     imports: [ConfigModule],
     inject: [ConfigService],

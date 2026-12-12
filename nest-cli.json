@@ -72,6 +72,33 @@
       "compilerOptions": {
         "tsConfigPath": "apps/inventory/tsconfig.app.json"
       }
+    },
+    "orders": {
+      "type": "application",
+      "root": "apps/orders",
+      "entryFile": "main",
+      "sourceRoot": "apps/orders/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/orders/tsconfig.app.json"
+      }
+    },
+    "payments": {
+      "type": "application",
+      "root": "apps/payments",
+      "entryFile": "main",
+      "sourceRoot": "apps/payments/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/payments/tsconfig.app.json"
+      }
+    },
+    "payment-gateway-simulator": {
+      "type": "application",
+      "root": "apps/payment-gateway-simulator",
+      "entryFile": "main",
+      "sourceRoot": "apps/payment-gateway-simulator/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/payment-gateway-simulator/tsconfig.app.json"
+      }
     }
   }
 }

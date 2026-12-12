@@ -13,8 +13,8 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 0 | Monorepo, infraestructura Docker, librerías base, gateway con health y ping | ✅ |
 | 1 | auth + JWT y roles en el gateway | ✅ |
 | 2 | Catálogo e inventario | ✅ |
-| 3 | Pedido completo con saga y pagos | ⏳ |
-| 4 | Fallos de pago, reintentos, DLQ, idempotencia | — |
+| 3 | Pedido completo con saga y pagos | ✅ |
+| 4 | Fallos de pago, reintentos, DLQ, idempotencia | ⏳ |
 | 5 | Promociones | — |
 | 6 | Push y email | — |
 | 7 | Observabilidad, tests e2e, hardening | — |
@@ -34,6 +34,9 @@ pnpm infra:up               # RabbitMQ, Postgres, Redis, Mailpit
 pnpm start:auth             # cada servicio en su propia terminal
 pnpm start:catalog
 pnpm start:inventory
+pnpm start:orders
+pnpm start:payments
+pnpm start:gateway-simulator  # la pasarela de pagos "externa" (puerto 4000)
 pnpm start:gateway          # api-gateway
 ```
 
@@ -92,6 +95,23 @@ Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `
 
 `./scripts/smoke-catalog.sh` prueba la fase de punta a punta: el evento que registra el libro en inventario, el bloqueo optimista, 8 bajas simultáneas con 5 en stock, el kardex inmutable, `stock.low`, y mensajes duplicados, desordenados y corruptos inyectados en RabbitMQ.
 
+## API (fase 3)
+
+| Método y ruta | Acceso | Qué hace |
+|---|---|---|
+| `GET /api/cart` | con sesión | Carrito con precios y total |
+| `PUT /api/cart/items/:bookId` | con sesión | `{ quantity }` de 0 a 10 (0 quita el libro); máximo 20 libros distintos |
+| `DELETE /api/cart` | con sesión | Vacía el carrito |
+| `POST /api/orders/checkout` | con sesión | `{ paymentToken }` → **202** con el pedido `PENDING`; la saga sigue por colas |
+| `GET /api/orders?page=&pageSize=` | con sesión | Tus pedidos (el ADMIN ve todos) |
+| `GET /api/orders/:id` | dueño o ADMIN | Pedido con líneas e historial de la saga; uno ajeno responde 404 |
+
+Para pagar, el cliente primero tokeniza la tarjeta **en la pasarela** (`POST http://localhost:4000/v1/tokens` con `{ number, expMonth, expYear, cvc }`) y solo envía a la tienda el `tok_…` que recibe. Las tarjetas de prueba están en [ARQUITECTURA §2](docs/ARQUITECTURA.md#tarjetas-de-prueba-del-simulador).
+
+Mensajes de la saga: orders envía los comandos `inventory.reserve`, `payment.charge`, `inventory.commit` e `inventory.release` (exchange `bookstore.commands`) y escucha `stock.reserved`, `stock.reservation-failed`, `payment.succeeded` y `payment.failed` en la cola `orders.saga`. Anuncia `order.placed`, `order.confirmed`, `order.rejected` y `order.payment-failed` para quien quiera escucharlos (notifications, en la fase 6).
+
+`./scripts/smoke-checkout.sh` compra de punta a punta con cuatro escenarios: tarjeta aprobada (CONFIRMED y venta en el kardex), fondos insuficientes (PAYMENT_FAILED y reserva liberada), sin stock (REJECTED sin cobrar) y webhook duplicado (un solo cobro). También envía webhooks falsos, con otra clave y viejos, que se rechazan.
+
 ## Comandos
 
 | Comando | Qué hace |
@@ -99,8 +119,8 @@ Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `
 | `pnpm test` | Tests unitarios (Vitest) |
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
-| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`) |
-| `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`) |
+| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
+| `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
 
 ## Estructura
@@ -109,7 +129,10 @@ Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `
 apps/api-gateway     Entrada HTTP: verifica JWT, aplica roles y rate limit, habla con los servicios por RPC
 apps/auth            Usuarios, contraseñas (argon2id), JWT RS256, refresh tokens rotativos
 apps/catalog         Libros: alta, edición con bloqueo optimista, búsqueda, eventos book.*
-apps/inventory       Stock por bodega, kardex, copia local de libros por eventos, stock.low
+apps/inventory       Stock por bodega, kardex, copia local de libros por eventos, stock.low, reservas
+apps/orders          Carrito, pedidos y orquestador de la saga de checkout
+apps/payments        Pagos independientes: cobra en la pasarela y recibe sus webhooks firmados
+apps/payment-gateway-simulator  Pasarela externa de mentira (sin RabbitMQ ni base): tokeniza y cobra
 libs/contracts       Exchanges, metadatos de mensajes y contratos de eventos (Zod)
 libs/messaging       Conexión RabbitMQ, publicador, metadatos, DLQ, colas quorum, helpers RPC
 libs/common          Validación de entorno, logs, conexión a Postgres, /health y arranque de servicios
@@ -142,3 +165,11 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Búsqueda segura**: consultas parametrizadas, y los comodines `%` y `_` del usuario se escapan.
 - **Integridad del stock en la base**: `CHECK` contra stock negativo o reservas mayores que el stock, y kardex protegido con un trigger.
 
+## Seguridad de la fase 3
+
+- **La tarjeta nunca entra al sistema**: el cliente la tokeniza directamente en la pasarela; la tienda solo recibe un token de un solo uso, que se borra del pedido al cerrarlo. Ni el número ni el token aparecen en los logs.
+- **Webhooks firmados**: HMAC-SHA256 sobre `marca de tiempo + cuerpo exacto`, comparado en tiempo constante. Sin firma, con otra clave o con más de 5 minutos de antigüedad (replay) → 401.
+- **Nunca cobrar dos veces**: un pago por pedido (índice único), la `Idempotency-Key` hacia la pasarela es el id del pago, y cada webhook se procesa una sola vez (inbox). Si el monto del webhook no coincide con el pago, se ignora y se registra.
+- **Clave de API del comercio** para cobrar en la pasarela, comparada en tiempo constante.
+- **Pedidos privados**: un cliente solo ve los suyos; uno ajeno responde 404, como si no existiera.
+- **Precio congelado**: el pedido copia el precio del momento de la compra; si catalog lo cambia después, el pedido no cambia.

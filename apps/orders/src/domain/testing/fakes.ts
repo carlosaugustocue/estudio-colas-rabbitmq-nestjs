@@ -1,0 +1,237 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  BookSnapshotEvent,
+  CartLine,
+  MessageTrace,
+  Order,
+  OrderSummary,
+  Page,
+  Pagination,
+} from '@bookstore/contracts';
+import {
+  STORE_CURRENCY,
+  type CreateOrderOutcome,
+  type NewOrder,
+  type OrdersRepository,
+  type SagaMessenger,
+  type SagaOrder,
+  type SetCartItemOutcome,
+  type SnapshotOutcome,
+  type TransitionOutcome,
+  type TransitionRequest,
+} from '../ports.js';
+
+interface BookRow {
+  bookId: string;
+  title: string;
+  priceCents: number;
+  active: boolean;
+  version: number;
+}
+
+interface StoredOrder {
+  order: Order;
+  paymentToken: string | null;
+  correlationId: string | null;
+}
+
+/** Repositorio en memoria con las mismas reglas que el de Postgres, solo para tests. */
+export class InMemoryOrders implements OrdersRepository {
+  readonly books = new Map<string, BookRow>();
+  readonly carts = new Map<string, Map<string, number>>();
+  readonly orders = new Map<string, StoredOrder>();
+
+  async applyBookSnapshot(s: BookSnapshotEvent): Promise<SnapshotOutcome> {
+    const current = this.books.get(s.bookId);
+    if (current && current.version >= s.version) return 'stale';
+    this.books.set(s.bookId, {
+      bookId: s.bookId,
+      title: s.title,
+      priceCents: s.priceCents,
+      active: s.active,
+      version: s.version,
+    });
+    return 'applied';
+  }
+
+  async getCart(customerId: string): Promise<CartLine[]> {
+    return [...(this.carts.get(customerId) ?? new Map<string, number>())].map(
+      ([bookId, quantity]) => {
+        const book = this.books.get(bookId);
+        const unitPriceCents = book?.priceCents ?? 0;
+        return {
+          bookId,
+          title: book?.title ?? '',
+          unitPriceCents,
+          quantity,
+          lineTotalCents: unitPriceCents * quantity,
+        };
+      },
+    );
+  }
+
+  async setCartItem(
+    customerId: string,
+    bookId: string,
+    quantity: number,
+    maxLines: number,
+  ): Promise<SetCartItemOutcome> {
+    const cart = new Map(this.carts.get(customerId) ?? []);
+    if (quantity === 0) {
+      cart.delete(bookId);
+      this.carts.set(customerId, cart);
+      return 'ok';
+    }
+    const book = this.books.get(bookId);
+    if (!book) return 'book-not-found';
+    if (!book.active) return 'book-inactive';
+    if (!cart.has(bookId) && cart.size >= maxLines) return 'too-many-lines';
+    cart.set(bookId, quantity);
+    this.carts.set(customerId, cart);
+    return 'ok';
+  }
+
+  async clearCart(customerId: string): Promise<void> {
+    this.carts.delete(customerId);
+  }
+
+  async createOrderFromCart(o: NewOrder): Promise<CreateOrderOutcome> {
+    const items = await this.getCart(o.customerId);
+    if (items.length === 0) return { kind: 'empty-cart' };
+    const inactive = items.filter((i) => !this.books.get(i.bookId)?.active);
+    if (inactive.length > 0) {
+      return { kind: 'unavailable', titles: inactive.map((i) => i.title) };
+    }
+    const now = new Date().toISOString();
+    const order: Order = {
+      id: randomUUID(),
+      customerId: o.customerId,
+      status: 'PENDING',
+      items,
+      totalCents: items.reduce((sum, i) => sum + i.lineTotalCents, 0),
+      currency: STORE_CURRENCY,
+      failureReason: null,
+      history: [{ status: 'PENDING', note: 'Pedido creado', at: now }],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.orders.set(order.id, {
+      order,
+      paymentToken: o.paymentToken,
+      correlationId: o.correlationId,
+    });
+    this.carts.delete(o.customerId);
+    return { kind: 'created', order };
+  }
+
+  async getOrder(orderId: string): Promise<Order | null> {
+    return this.orders.get(orderId)?.order ?? null;
+  }
+
+  async listOrders(
+    customerId: string | null,
+    { page, pageSize }: Pagination,
+  ): Promise<Page<OrderSummary>> {
+    const all = [...this.orders.values()]
+      .map((s) => s.order)
+      .filter((o) => customerId === null || o.customerId === customerId);
+    const items = all
+      .slice((page - 1) * pageSize, page * pageSize)
+      .map(({ items: _items, history: _history, ...summary }) => summary);
+    return { items, total: all.length, page, pageSize };
+  }
+
+  async transition(r: TransitionRequest): Promise<TransitionOutcome> {
+    const stored = this.orders.get(r.orderId);
+    if (!stored) return { kind: 'not-found' };
+    const { order } = stored;
+    if (order.status === r.to)
+      return { kind: 'already', order: this.saga(stored) };
+    if (!r.from.includes(order.status)) {
+      return { kind: 'ignored', current: order.status };
+    }
+    const next: StoredOrder = {
+      ...stored,
+      paymentToken: r.clearPaymentToken ? null : stored.paymentToken,
+      order: {
+        ...order,
+        status: r.to,
+        failureReason: r.failureReason ?? order.failureReason,
+        history: [
+          ...order.history,
+          { status: r.to, note: r.note, at: new Date().toISOString() },
+        ],
+      },
+    };
+    this.orders.set(r.orderId, next);
+    return { kind: 'applied', order: this.saga(next) };
+  }
+
+  /** Atajo de los tests: deja un pedido en un estado dado. */
+  force(orderId: string, status: Order['status']): void {
+    const stored = this.orders.get(orderId);
+    if (stored) {
+      this.orders.set(orderId, {
+        ...stored,
+        order: { ...stored.order, status },
+      });
+    }
+  }
+
+  private saga({ order, paymentToken, correlationId }: StoredOrder): SagaOrder {
+    return {
+      id: order.id,
+      customerId: order.customerId,
+      status: order.status,
+      totalCents: order.totalCents,
+      currency: order.currency,
+      paymentToken,
+      correlationId,
+      items: order.items.map((i) => ({
+        bookId: i.bookId,
+        quantity: i.quantity,
+      })),
+    };
+  }
+}
+
+export interface SentMessage {
+  kind: 'command' | 'event';
+  routingKey: string;
+  payload: object;
+  trace: MessageTrace;
+}
+
+export class RecordingMessenger implements SagaMessenger {
+  readonly sent: SentMessage[] = [];
+  /** Hace fallar el próximo envío, como si RabbitMQ no lo aceptara. */
+  failNext = false;
+
+  async command(
+    routingKey: string,
+    payload: object,
+    trace: MessageTrace,
+  ): Promise<void> {
+    this.record({ kind: 'command', routingKey, payload, trace });
+  }
+
+  async event(
+    routingKey: string,
+    payload: object,
+    trace: MessageTrace,
+  ): Promise<void> {
+    this.record({ kind: 'event', routingKey, payload, trace });
+  }
+
+  keys(): string[] {
+    return this.sent.map((m) => m.routingKey);
+  }
+
+  private record(message: SentMessage): void {
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error('RabbitMQ no aceptó el mensaje');
+    }
+    this.sent.push(message);
+  }
+}

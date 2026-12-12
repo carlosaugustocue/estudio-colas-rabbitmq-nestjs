@@ -11,6 +11,7 @@ import {
 } from './diagnostics/system-ping.consumer.js';
 import { GatewayAuthModule } from './auth/auth.module.js';
 import { CatalogGatewayModule } from './catalog/catalog-gateway.module.js';
+import { OrdersGatewayModule } from './orders/orders-gateway.module.js';
 import { HealthController } from './health/health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
 import { RpcModule } from './rpc/rpc.module.js';
@@ -45,6 +46,7 @@ class DiagnosticsModule {
     RpcModule,
     GatewayAuthModule,
     CatalogGatewayModule,
+    OrdersGatewayModule,
     DiagnosticsModule.register(),
   ],
   controllers: [HealthController],

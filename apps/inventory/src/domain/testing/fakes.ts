@@ -3,6 +3,7 @@ import type {
   Availability,
   BookSnapshotEvent,
   BookStock,
+  MessageTrace,
   Pagination,
   StockLowPayload,
   StockMovement,
@@ -158,9 +159,27 @@ export class InMemoryInventory implements InventoryRepository {
 }
 
 export class RecordingInventoryEvents implements InventoryEventsPublisher {
-  readonly lowStock: StockLowPayload[] = [];
+  readonly published: {
+    event: string;
+    payload: object;
+    trace: MessageTrace;
+  }[] = [];
 
-  async stockLow(payload: StockLowPayload): Promise<void> {
-    this.lowStock.push(payload);
+  async publish(
+    event: string,
+    payload: object,
+    trace: MessageTrace,
+  ): Promise<void> {
+    this.published.push({ event, payload, trace });
+  }
+
+  get lowStock(): StockLowPayload[] {
+    return this.published
+      .filter((p) => p.event === 'stock.low')
+      .map((p) => p.payload as StockLowPayload);
+  }
+
+  names(): string[] {
+    return this.published.map((p) => p.event);
   }
 }

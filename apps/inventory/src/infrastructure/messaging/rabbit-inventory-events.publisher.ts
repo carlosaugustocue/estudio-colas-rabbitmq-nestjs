@@ -1,25 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import {
   EXCHANGES,
-  STOCK_EVENTS,
-  STOCK_EVENTS_SCHEMA_VERSION,
-  type StockLowPayload,
+  SAGA_EVENTS_SCHEMA_VERSION,
+  type MessageTrace,
 } from '@bookstore/contracts';
 import { EventPublisher } from '@bookstore/messaging';
 import type { InventoryEventsPublisher } from '../../domain/ports.js';
 
-/** Publica los eventos de inventory. En la fase 6, notifications convierte stock.low en una alerta push. */
+/**
+ * Publica los eventos de inventory en bookstore.events: stock.low y las
+ * respuestas a la saga (stock.reserved, stock.reservation-failed…).
+ * Todos los contratos de inventory están en su versión 1.
+ */
 @Injectable()
 export class RabbitInventoryEventsPublisher implements InventoryEventsPublisher {
   constructor(private readonly publisher: EventPublisher) {}
 
-  async stockLow(
-    payload: StockLowPayload,
-    correlationId?: string,
+  async publish(
+    event: string,
+    payload: object,
+    trace: MessageTrace,
   ): Promise<void> {
-    await this.publisher.publish(EXCHANGES.EVENTS, STOCK_EVENTS.LOW, payload, {
-      schemaVersion: STOCK_EVENTS_SCHEMA_VERSION,
-      correlationId,
+    await this.publisher.publish(EXCHANGES.EVENTS, event, payload, {
+      schemaVersion: SAGA_EVENTS_SCHEMA_VERSION,
+      ...trace,
     });
   }
 }

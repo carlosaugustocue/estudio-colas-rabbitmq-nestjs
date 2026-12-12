@@ -90,12 +90,8 @@
           "name": "refresh_tokens_user_id_users_id_fk",
           "tableFrom": "refresh_tokens",
           "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -200,11 +196,7 @@
     "public.role": {
       "name": "role",
       "schema": "public",
-      "values": [
-        "CUSTOMER",
-        "ADMIN",
-        "WAREHOUSE"
-      ]
+      "values": ["CUSTOMER", "ADMIN", "WAREHOUSE"]
     }
   },
   "schemas": {},

@@ -11,10 +11,16 @@ export const INVENTORY_RPC = {
 } as const;
 
 /**
- * Tipos de movimiento del kardex que registra bodega a mano. En la fase 3
- * se suman los de las ventas (reserva, liberación, despacho).
+ * Tipos de movimiento del kardex. Los tres primeros los registra bodega a
+ * mano; SALE lo crea la saga al confirmar un pedido. Las reservas no van al
+ * kardex: no cambian las unidades en bodega, solo cuántas están apartadas.
  */
-export const MOVEMENT_TYPES = ['RECEIPT', 'WRITE_OFF', 'ADJUSTMENT'] as const;
+export const MOVEMENT_TYPES = [
+  'RECEIPT',
+  'WRITE_OFF',
+  'ADJUSTMENT',
+  'SALE',
+] as const;
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 
 const MAX_UNITS = 10_000;
