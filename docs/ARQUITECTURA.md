@@ -1,0 +1,221 @@
+# Librería Online: plataforma de microservicios con NestJS y RabbitMQ
+
+Proyecto de estudio que imita un sistema real de comercio electrónico de libros:
+catálogo, inventario con varias bodegas, carrito, pedidos, promociones, un sistema de
+pagos independiente (con fallos reales), notificaciones push y seguridad de punta a punta.
+
+---
+
+## 1. Vista general
+
+```
+                         ┌───────────────────────┐
+  Web / Postman ───────► │      api-gateway      │  JWT, RBAC, rate limit, Swagger
+  WebSocket (push) ◄──── │  (HTTP + WS gateway)  │
+                         └──────────┬────────────┘
+                     HTTP interno / RPC sobre RabbitMQ
+   ┌──────────┬───────────┬─────────┴──┬────────────┬─────────────┬───────────────┐
+   ▼          ▼           ▼            ▼            ▼             ▼               ▼
+┌──────┐ ┌─────────┐ ┌───────────┐ ┌────────┐ ┌────────────┐ ┌──────────┐ ┌──────────────┐
+│ auth │ │ catalog │ │ inventory │ │ orders │ │ promotions │ │ payments │ │ notifications│
+└──┬───┘ └────┬────┘ └─────┬─────┘ └───┬────┘ └─────┬──────┘ └────┬─────┘ └──────┬───────┘
+   │          │            │           │            │             │              │
+   └──────────┴────────────┴─────┬─────┴────────────┴─────────────┴──────────────┘
+                                 ▼
+                    ┌──────────────────────────┐        ┌───────────────────────────┐
+                    │         RabbitMQ         │        │  payment-gateway-simulator │
+                    │ exchanges · colas · DLQ  │        │ (simula Wompi/Stripe:     │
+                    └──────────────────────────┘        │  webhooks, rechazos,      │
+                                                        │  timeouts)                │
+  Cada servicio tiene su propia base PostgreSQL         └───────────────────────────┘
+  Redis: carrito, idempotencia, rate limit, sesiones WS
+```
+
+**Principio clave:** ningún servicio lee la base de datos de otro. Se comunican solo por
+mensajes (eventos y comandos) o por RPC cuando necesitan una respuesta inmediata.
+
+---
+
+## 2. Servicios
+
+| Servicio | Responsabilidad | BD | Patrones que demuestra |
+|---|---|---|---|
+| **api-gateway** | Punto de entrada único: valida JWT, aplica roles, rate limit, enruta, expone WebSocket para push | — (Redis) | BFF, Guards, Throttler, WS |
+| **auth** | Registro, login, refresh tokens, roles (`CUSTOMER`, `ADMIN`, `WAREHOUSE`), bloqueo por intentos fallidos | auth_db | JWT RS256, argon2, rotación de refresh token |
+| **catalog** | Libros, autores, editoriales, categorías, búsqueda | catalog_db | CQRS ligero, eventos `book.*` |
+| **inventory** | Stock por bodega, **reservas con expiración**, kardex (movimientos), alertas de stock bajo | inventory_db | Bloqueo optimista, mensajes retrasados (TTL) |
+| **orders** | Carrito, checkout, ciclo de vida del pedido, **orquestador de la saga** | orders_db (+ Redis) | Saga orquestada, Outbox, máquina de estados |
+| **promotions** | Cupones, % por categoría, 2x1, combos, límite de usos por cliente, vigencias | promotions_db | RPC request/reply, motor de reglas |
+| **payments** | **Independiente**: intentos de pago, idempotencia, reintentos, reembolsos, conciliación, webhooks firmados | payments_db | Idempotency key, Circuit breaker, Inbox, HMAC |
+| **notifications** | Email (Mailpit), push en tiempo real (WebSocket), historial de notificaciones | notifications_db | Fan-out, consumidor desacoplado |
+| **payment-gateway-simulator** | Imita una pasarela externa: aprueba, rechaza, tarda, se cae o duplica webhooks según la tarjeta de prueba | — | Sistema externo poco fiable |
+
+### Tarjetas de prueba del simulador
+
+| Tarjeta | Resultado |
+|---|---|
+| `4242 4242 4242 4242` | Aprobada |
+| `4000 0000 0000 0002` | Rechazada (fondos insuficientes) |
+| `4000 0000 0000 9995` | Timeout (no responde en 30 s) |
+| `4000 0000 0000 0119` | Error 500 intermitente (prueba circuit breaker) |
+| `4000 0000 0000 3220` | Aprobada, pero envía el webhook **dos veces** (prueba idempotencia) |
+
+---
+
+## 3. Mensajería en RabbitMQ
+
+### Exchanges
+
+| Exchange | Tipo | Uso |
+|---|---|---|
+| `bookstore.events` | topic | Eventos de dominio: algo **ya pasó** (`order.confirmed`, `payment.failed`) |
+| `bookstore.commands` | direct | Órdenes a un servicio concreto: **haz esto** (`inventory.reserve`, `payment.charge`) |
+| `bookstore.rpc` | direct | Request/reply con `replyTo` + `correlationId` (ej. calcular descuentos) |
+| `bookstore.retry` | direct | Colas de espera con TTL para reintentos con backoff (5 s → 30 s → 2 min) |
+| `bookstore.dlx` | direct | Dead Letter Exchange: cada cola manda sus rechazos con su propio nombre como routing key a su `<cola>.dlq` |
+| `bookstore.delayed` | direct | Expiración de reservas de stock y de pedidos sin pagar |
+
+### Reglas que siguen todos los consumidores
+
+- **ACK manual**: solo se confirma cuando se procesó y se guardó.
+- **Prefetch** configurado por servicio (ej. payments = 5).
+- **Idempotencia (Inbox)**: cada mensaje tiene `messageId`; si ya se procesó, se ignora.
+- **Outbox**: el servicio guarda el evento en su BD en la misma transacción que el cambio, y un relay lo publica; así nunca se pierde un evento.
+- **Headers estándar**: `messageId`, `correlationId` (sigue el pedido de punta a punta), `causationId`, `timestamp`, `version`.
+- **Contratos versionados** en `libs/contracts` (DTOs + validación), compartidos por todos.
+
+---
+
+## 4. Flujo principal: checkout (saga orquestada)
+
+```
+Cliente        orders            promotions     inventory        payments      gateway-sim    notifications
+  │ POST /checkout │                   │             │                │               │               │
+  │───────────────►│ RPC calcular desc.│             │                │               │               │
+  │                │──────────────────►│             │                │               │               │
+  │                │◄──── total final ─│             │                │               │               │
+  │ 202 Accepted   │ pedido PENDING    │             │                │               │               │
+  │◄───────────────│ cmd inventory.reserve ─────────►│ reserva 15 min │               │               │
+  │                │◄──────────── evt stock.reserved │                │               │               │
+  │                │ cmd payment.charge ─────────────────────────────►│ POST /charges │               │
+  │                │                   │             │                │──────────────►│               │
+  │                │                   │             │                │◄── webhook ───│ (firmado HMAC)│
+  │                │◄──────────────────────────────── evt payment.succeeded           │               │
+  │                │ cmd inventory.commit ──────────►│ descuenta stock│               │               │
+  │                │ evt order.confirmed ─────────────────────────────────────────────────────────────►│
+  │◄═══════════════════════════════ push WebSocket: "Tu pedido fue confirmado" ═══════════════════════│
+```
+
+### Caminos de fallo (lo más importante del proyecto)
+
+| Situación | Qué hace el sistema |
+|---|---|
+| Sin stock | `stock.failed` → pedido `REJECTED` → push "sin stock" |
+| Pago rechazado | `payment.failed` → libera reserva → pedido `PAYMENT_FAILED` → push "intenta con otra tarjeta" (puede reintentar mientras la reserva siga viva) |
+| Pasarela no responde | Reintentos con backoff → circuit breaker se abre → pedido queda `PAYMENT_PENDING` → job de conciliación consulta el estado más tarde |
+| Webhook duplicado | Inbox detecta el `eventId` repetido → se ignora, **no se cobra dos veces** |
+| Cliente no paga en 15 min | Mensaje retrasado expira la reserva → stock vuelve → pedido `EXPIRED` |
+| Un consumidor falla siempre | Tras 3 reintentos → DLQ → alerta + endpoint admin para reprocesar |
+| Cancelación tras pagar | `order.cancelled` → `payment.refund` → `inventory.restock` → push |
+
+### Estados del pedido
+
+```
+PENDING → STOCK_RESERVED → PAYMENT_PENDING → CONFIRMED → SHIPPED → DELIVERED
+   │            │                 │              │
+   ▼            ▼                 ▼              ▼
+REJECTED     EXPIRED        PAYMENT_FAILED   CANCELLED → REFUNDED
+```
+
+---
+
+## 5. Seguridad
+
+- **Autenticación**: JWT RS256 de vida corta (15 min) + refresh token rotativo guardado con hash; logout revoca.
+- **Contraseñas**: argon2id; bloqueo temporal tras 5 intentos fallidos.
+- **Autorización**: RBAC con guards y decoradores (`@Roles('ADMIN')`); el cliente solo ve sus pedidos.
+- **Gateway**: Helmet, CORS restringido, rate limit por IP y por usuario, `ValidationPipe` con whitelist.
+- **Pagos**: nunca se guarda el número de tarjeta (tokenización simulada, estilo PCI-DSS); webhooks verificados con firma HMAC y marca de tiempo (contra replay).
+- **RabbitMQ**: un usuario por servicio con permisos solo sobre sus colas, vhost propio, sin `guest`.
+- **Secretos**: `.env` fuera de git, `.env.example` documentado, validación al arrancar (Joi/Zod).
+- **Auditoría**: eventos sensibles (login, cambios de precio, reembolsos) en un log de auditoría.
+
+---
+
+## 6. Promociones
+
+- Cupón de código (`BIENVENIDO10`) con usos totales y por cliente.
+- Descuento por categoría ("20% en ciencia ficción") con fecha de inicio y fin.
+- 3x2 o 2x1 en libros seleccionados.
+- Envío gratis desde cierto monto.
+- Reglas de combinación (qué promociones se acumulan y cuáles no).
+- El uso del cupón se **reserva** en el checkout y solo se **consume** con `order.confirmed`; si el pago falla, se libera.
+
+---
+
+## 7. Notificaciones push
+
+- **WebSocket (Socket.IO)** en el gateway: cada usuario se une a su sala `user:{id}`.
+- notifications consume eventos y publica en `bookstore.events` → `push.user`; el gateway reenvía al socket.
+- Con varias instancias del gateway, el adapter de Redis reparte los mensajes.
+- **Email** con Mailpit (bandeja de prueba en `localhost:8025`).
+- Al admin le llegan alertas de stock bajo y de mensajes en la DLQ.
+
+---
+
+## 8. Stack e infraestructura
+
+| Pieza | Herramienta |
+|---|---|
+| Framework | NestJS 11 (monorepo `apps/` + `libs/`) |
+| Mensajería | RabbitMQ 4 + `@golevelup/nestjs-rabbitmq` |
+| Base de datos | PostgreSQL 17 (una por servicio) + Prisma |
+| Caché | Redis 7 |
+| Email | Mailpit |
+| Docs API | Swagger / OpenAPI |
+| Observabilidad | Pino (logs JSON), OpenTelemetry → Jaeger, Prometheus + Grafana |
+| Tests | Jest (unit), Supertest + Testcontainers (e2e) |
+| Orquestación local | Docker Compose |
+
+### Estructura del monorepo
+
+```
+estudio-colas-rabbitmq-nestjs/
+├── apps/
+│   ├── api-gateway/
+│   ├── auth/
+│   ├── catalog/
+│   ├── inventory/
+│   ├── orders/
+│   ├── promotions/
+│   ├── payments/
+│   ├── notifications/
+│   └── payment-gateway-simulator/
+├── libs/
+│   ├── contracts/      # eventos, comandos y DTOs versionados
+│   ├── messaging/      # outbox, inbox, retry, headers, correlationId
+│   ├── auth/           # guards, decoradores, estrategia JWT
+│   └── common/         # logger, config, filtros de error, health checks
+├── infra/
+│   ├── rabbitmq/       # definitions.json (exchanges, colas, usuarios)
+│   ├── postgres/       # init de bases por servicio
+│   └── grafana/
+├── docs/
+├── docker-compose.yml
+└── .env.example
+```
+
+---
+
+## 9. Plan por fases
+
+| Fase | Entregable | Se puede ver funcionando |
+|---|---|---|
+| **0. Fundaciones** | Monorepo, docker-compose (RabbitMQ, Postgres, Redis, Mailpit), libs base | Panel RabbitMQ en `:15672` |
+| **1. Identidad** | auth + api-gateway con JWT y roles | Registro/login en Swagger |
+| **2. Catálogo e inventario** | CRUD de libros, stock por bodega, eventos `book.*` | Crear libro → inventario lo registra por evento |
+| **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | Compra completa con tarjeta `4242…` |
+| **4. Fallos de pago** | Reintentos, DLQ, circuit breaker, idempotencia, expiración, reembolsos | Probar cada tarjeta de fallo y ver las colas |
+| **5. Promociones** | Cupones y reglas, RPC desde orders | Checkout con descuento |
+| **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
+| **7. Producción** | Outbox completo, tracing, métricas, tests e2e, hardening | Traza de un pedido en Jaeger |

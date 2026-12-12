@@ -1,0 +1,19 @@
+# Dependencias y builds
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Secretos: se generan con scripts/generate-env.sh
+.env
+.env.*
+!.env.example
+
+# Logs y sistema
+*.log
+.DS_Store
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/

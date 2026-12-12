@@ -1,0 +1,55 @@
+{
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "resolvePackageJsonExports": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "declaration": true,
+    "removeComments": true,
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "allowSyntheticDefaultImports": true,
+    "target": "ES2023",
+    "sourceMap": true,
+    "outDir": "./dist",
+    "rootDir": ".",
+    "incremental": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "strictPropertyInitialization": false,
+    "types": [
+      "vitest/globals",
+      "node"
+    ],
+    "paths": {
+      "@bookstore/common": [
+        "./libs/common/src/index.ts"
+      ],
+      "@bookstore/common/*": [
+        "./libs/common/src/*"
+      ],
+      "@bookstore/contracts": [
+        "./libs/contracts/src/index.ts"
+      ],
+      "@bookstore/contracts/*": [
+        "./libs/contracts/src/*"
+      ],
+      "@bookstore/messaging": [
+        "./libs/messaging/src/index.ts"
+      ],
+      "@bookstore/messaging/*": [
+        "./libs/messaging/src/*"
+      ]
+    }
+  },
+  "files": [],
+  "references": [
+    {
+      "path": "./apps/api-gateway/tsconfig.app.json"
+    },
+    {
+      "path": "./tsconfig.spec.json"
+    }
+  ]
+}
