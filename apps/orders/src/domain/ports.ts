@@ -7,10 +7,17 @@ import type {
   OrderSummary,
   Page,
   Pagination,
+  PaymentMethod,
 } from '@bookstore/contracts';
 
 /** Moneda única de la tienda (la multimoneda queda fuera del alcance del proyecto). */
 export const STORE_CURRENCY = 'COP';
+
+/** Estados desde los que un resultado de pago todavía se acepta. */
+export const AWAITING_PAYMENT = ['STOCK_RESERVED', 'PAYMENT_PENDING'] as const;
+
+/** Estados en los que el pedido sigue abierto y aún no se cobró. */
+export const OPEN_UNPAID = ['PENDING', ...AWAITING_PAYMENT] as const;
 
 export type SnapshotOutcome = 'applied' | 'stale';
 
@@ -19,7 +26,8 @@ export type SetCartItemOutcome =
 
 export interface NewOrder {
   customerId: string;
-  paymentToken: string;
+  customerEmail: string;
+  paymentMethod: PaymentMethod;
   correlationId: string | null;
 }
 
@@ -35,7 +43,9 @@ export interface SagaOrder {
   status: OrderStatus;
   totalCents: number;
   currency: string;
-  paymentToken: string | null;
+  customerEmail: string | null;
+  /** Token de un solo uso de la pasarela (y aceptaciones de Wompi). Nunca la tarjeta. */
+  paymentMethod: PaymentMethod | null;
   correlationId: string | null;
   items: { bookId: string; quantity: number }[];
 }
@@ -47,7 +57,7 @@ export interface TransitionRequest {
   note: string;
   failureReason?: string;
   /** El token de pago es de un solo uso: se borra cuando ya no hace falta. */
-  clearPaymentToken?: boolean;
+  clearPaymentMethod?: boolean;
 }
 
 /**
@@ -83,6 +93,8 @@ export interface OrdersRepository {
 
   /** Cambio de estado condicional (solo desde `from`) + entrada en el historial. */
   transition(request: TransitionRequest): Promise<TransitionOutcome>;
+  /** Anota algo en el historial sin cambiar el estado. Inbox por `messageId`: anotar dos veces no duplica. */
+  addNote(orderId: string, note: string, messageId: string): Promise<boolean>;
 }
 
 export interface SagaMessenger {
@@ -98,6 +110,8 @@ export interface SagaMessenger {
     payload: object,
     trace: MessageTrace,
   ): Promise<void>;
+  /** Programa el vencimiento del plazo de pago del pedido. */
+  schedulePaymentDeadline(orderId: string, trace: MessageTrace): Promise<void>;
 }
 
 export const ORDERS_PORTS = {

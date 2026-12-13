@@ -6,10 +6,11 @@ import {
   INVENTORY_COMMANDS,
   commitStockCommandSchema,
   releaseStockCommandSchema,
+  restockCommandSchema,
   reserveStockCommandSchema,
 } from '@bookstore/contracts';
 import {
-  consumeMessage,
+  MessageConsumer,
   quorumQueueWithDeadLetter,
 } from '@bookstore/messaging';
 import {
@@ -27,7 +28,10 @@ export const INVENTORY_COMMANDS_QUEUE = INVENTORY_COMMANDS_CONSUMER;
 export class InventoryCommandsConsumer {
   private readonly logger = new Logger(InventoryCommandsConsumer.name);
 
-  constructor(private readonly reservations: ReservationsService) {}
+  constructor(
+    private readonly consumer: MessageConsumer,
+    private readonly reservations: ReservationsService,
+  ) {}
 
   @RabbitSubscribe({
     exchange: EXCHANGES.COMMANDS,
@@ -38,29 +42,41 @@ export class InventoryCommandsConsumer {
   handle(payload: unknown, amqpMsg: ConsumeMessage): Promise<Nack | undefined> {
     switch (amqpMsg.fields.routingKey) {
       case INVENTORY_COMMANDS.RESERVE:
-        return consumeMessage(
-          this.logger,
-          amqpMsg,
-          reserveStockCommandSchema,
+        return this.consumer.consume({
+          logger: this.logger,
+          queue: INVENTORY_COMMANDS_QUEUE,
+          message: amqpMsg,
+          schema: reserveStockCommandSchema,
           payload,
-          (cmd, meta) => this.reservations.reserve(cmd, meta),
-        );
+          handler: (cmd, meta) => this.reservations.reserve(cmd, meta),
+        });
       case INVENTORY_COMMANDS.COMMIT:
-        return consumeMessage(
-          this.logger,
-          amqpMsg,
-          commitStockCommandSchema,
+        return this.consumer.consume({
+          logger: this.logger,
+          queue: INVENTORY_COMMANDS_QUEUE,
+          message: amqpMsg,
+          schema: commitStockCommandSchema,
           payload,
-          (cmd, meta) => this.reservations.commit(cmd, meta),
-        );
+          handler: (cmd, meta) => this.reservations.commit(cmd, meta),
+        });
       case INVENTORY_COMMANDS.RELEASE:
-        return consumeMessage(
-          this.logger,
-          amqpMsg,
-          releaseStockCommandSchema,
+        return this.consumer.consume({
+          logger: this.logger,
+          queue: INVENTORY_COMMANDS_QUEUE,
+          message: amqpMsg,
+          schema: releaseStockCommandSchema,
           payload,
-          (cmd, meta) => this.reservations.release(cmd, meta),
-        );
+          handler: (cmd, meta) => this.reservations.release(cmd, meta),
+        });
+      case INVENTORY_COMMANDS.RESTOCK:
+        return this.consumer.consume({
+          logger: this.logger,
+          queue: INVENTORY_COMMANDS_QUEUE,
+          message: amqpMsg,
+          schema: restockCommandSchema,
+          payload,
+          handler: (cmd, meta) => this.reservations.restock(cmd, meta),
+        });
       default:
         this.logger.warn({
           msg: 'Comando desconocido → DLQ',

@@ -142,58 +142,110 @@ export class DrizzleReservationsRepository implements ReservationsRepository {
     inbox: InboxEntry,
     correlationId: string | null,
   ): Promise<ReservationOutcome> {
-    return this.settle(orderId, inbox, 'COMMITTED', async (tx, item) => {
-      // La venta saca las unidades de bodega y de lo reservado a la vez.
-      const [level] = await tx
-        .update(stockLevels)
-        .set({
-          onHand: sql`${stockLevels.onHand} - ${item.quantity}`,
-          reserved: sql`${stockLevels.reserved} - ${item.quantity}`,
-          version: sql`${stockLevels.version} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(stockLevels.bookId, item.bookId),
-            eq(stockLevels.warehouseId, item.warehouseId),
-          ),
-        )
-        .returning({ onHand: stockLevels.onHand });
-      await tx.insert(stockMovements).values({
-        bookId: item.bookId,
-        warehouseId: item.warehouseId,
-        type: 'SALE',
-        quantity: -item.quantity,
-        balanceAfter: level.onHand,
-        reason: `Venta del pedido ${orderId}`,
-        correlationId,
-      });
-    });
+    return this.settle(
+      orderId,
+      inbox,
+      'RESERVED',
+      'COMMITTED',
+      async (tx, item) => {
+        // La venta saca las unidades de bodega y de lo reservado a la vez.
+        const [level] = await tx
+          .update(stockLevels)
+          .set({
+            onHand: sql`${stockLevels.onHand} - ${item.quantity}`,
+            reserved: sql`${stockLevels.reserved} - ${item.quantity}`,
+            version: sql`${stockLevels.version} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(stockLevels.bookId, item.bookId),
+              eq(stockLevels.warehouseId, item.warehouseId),
+            ),
+          )
+          .returning({ onHand: stockLevels.onHand });
+        await tx.insert(stockMovements).values({
+          bookId: item.bookId,
+          warehouseId: item.warehouseId,
+          type: 'SALE',
+          quantity: -item.quantity,
+          balanceAfter: level.onHand,
+          reason: `Venta del pedido ${orderId}`,
+          correlationId,
+        });
+      },
+    );
   }
 
   release(orderId: string, inbox: InboxEntry): Promise<ReservationOutcome> {
-    return this.settle(orderId, inbox, 'RELEASED', async (tx, item) => {
-      await tx
-        .update(stockLevels)
-        .set({
-          reserved: sql`${stockLevels.reserved} - ${item.quantity}`,
-          version: sql`${stockLevels.version} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(stockLevels.bookId, item.bookId),
-            eq(stockLevels.warehouseId, item.warehouseId),
-          ),
-        );
-    });
+    return this.settle(
+      orderId,
+      inbox,
+      'RESERVED',
+      'RELEASED',
+      async (tx, item) => {
+        await tx
+          .update(stockLevels)
+          .set({
+            reserved: sql`${stockLevels.reserved} - ${item.quantity}`,
+            version: sql`${stockLevels.version} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(stockLevels.bookId, item.bookId),
+              eq(stockLevels.warehouseId, item.warehouseId),
+            ),
+          );
+      },
+    );
   }
 
-  /** Cierra una reserva activa (venta o liberación) aplicando `apply` a cada línea. */
+  restock(
+    orderId: string,
+    inbox: InboxEntry,
+    correlationId: string | null,
+  ): Promise<ReservationOutcome> {
+    return this.settle(
+      orderId,
+      inbox,
+      'COMMITTED',
+      'RETURNED',
+      async (tx, item) => {
+        // Las unidades vendidas vuelven a la misma bodega de la que salieron.
+        const [level] = await tx
+          .update(stockLevels)
+          .set({
+            onHand: sql`${stockLevels.onHand} + ${item.quantity}`,
+            version: sql`${stockLevels.version} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(stockLevels.bookId, item.bookId),
+              eq(stockLevels.warehouseId, item.warehouseId),
+            ),
+          )
+          .returning({ onHand: stockLevels.onHand });
+        await tx.insert(stockMovements).values({
+          bookId: item.bookId,
+          warehouseId: item.warehouseId,
+          type: 'RETURN',
+          quantity: item.quantity,
+          balanceAfter: level.onHand,
+          reason: `Devolución del pedido ${orderId}`,
+          correlationId,
+        });
+      },
+    );
+  }
+
+  /** Mueve una reserva de `from` a `target` aplicando `apply` a cada línea. */
   private settle(
     orderId: string,
     inbox: InboxEntry,
-    target: 'COMMITTED' | 'RELEASED',
+    from: 'RESERVED' | 'COMMITTED',
+    target: 'COMMITTED' | 'RELEASED' | 'RETURNED',
     apply: (
       tx: Tx,
       item: typeof reservationItems.$inferSelect,
@@ -214,7 +266,7 @@ export class DrizzleReservationsRepository implements ReservationsRepository {
       if (reservation.status === target) {
         return 'duplicate';
       }
-      if (reservation.status !== 'RESERVED') {
+      if (reservation.status !== from) {
         return 'not-reserved';
       }
 

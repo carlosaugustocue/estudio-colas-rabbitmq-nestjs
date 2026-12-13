@@ -14,7 +14,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 1 | auth + JWT y roles en el gateway | ✅ |
 | 2 | Catálogo e inventario | ✅ |
 | 3 | Pedido completo con saga y pagos | ✅ |
-| 4 | Fallos de pago, reintentos, DLQ, idempotencia | ⏳ |
+| 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
 | 5 | Promociones | — |
 | 6 | Push y email | — |
 | 7 | Observabilidad, tests e2e, hardening | — |
@@ -102,7 +102,7 @@ Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `
 | `GET /api/cart` | con sesión | Carrito con precios y total |
 | `PUT /api/cart/items/:bookId` | con sesión | `{ quantity }` de 0 a 10 (0 quita el libro); máximo 20 libros distintos |
 | `DELETE /api/cart` | con sesión | Vacía el carrito |
-| `POST /api/orders/checkout` | con sesión | `{ paymentToken }` → **202** con el pedido `PENDING`; la saga sigue por colas |
+| `POST /api/orders/checkout` | con sesión | `{ payment: { token, acceptanceToken?, personalDataAuthToken? } }` → **202** con el pedido `PENDING`; la saga sigue por colas |
 | `GET /api/orders?page=&pageSize=` | con sesión | Tus pedidos (el ADMIN ve todos) |
 | `GET /api/orders/:id` | dueño o ADMIN | Pedido con líneas e historial de la saga; uno ajeno responde 404 |
 
@@ -111,6 +111,35 @@ Para pagar, el cliente primero tokeniza la tarjeta **en la pasarela** (`POST htt
 Mensajes de la saga: orders envía los comandos `inventory.reserve`, `payment.charge`, `inventory.commit` e `inventory.release` (exchange `bookstore.commands`) y escucha `stock.reserved`, `stock.reservation-failed`, `payment.succeeded` y `payment.failed` en la cola `orders.saga`. Anuncia `order.placed`, `order.confirmed`, `order.rejected` y `order.payment-failed` para quien quiera escucharlos (notifications, en la fase 6).
 
 `./scripts/smoke-checkout.sh` compra de punta a punta con cuatro escenarios: tarjeta aprobada (CONFIRMED y venta en el kardex), fondos insuficientes (PAYMENT_FAILED y reserva liberada), sin stock (REJECTED sin cobrar) y webhook duplicado (un solo cobro). También envía webhooks falsos, con otra clave y viejos, que se rechazan.
+
+## API (fase 4)
+
+| Método y ruta | Acceso | Qué hace |
+|---|---|---|
+| `GET /api/payments/config` | público | Pasarela activa, llave pública, URL para tokenizar y, con Wompi, los términos que el cliente debe aceptar |
+| `POST /api/orders/:id/cancel` | dueño o ADMIN | Sin pagar: libera la reserva. Pagado: devuelve el dinero y las unidades vuelven a bodega |
+| `GET /api/admin/dead-letters` | ADMIN | Mensajes en la DLQ de cada cola de inventory, orders y payments |
+| `POST /api/admin/dead-letters/:servicio/replay` | ADMIN | `{ queue, limit }`: devuelve hasta 100 mensajes de la DLQ a su cola |
+
+### Elegir la pasarela de pagos
+
+En `.env`:
+
+```bash
+PAYMENT_PROVIDER=simulator          # simulator | wompi | stripe: la de los cobros nuevos
+PAYMENT_PROVIDERS_ENABLED=          # otras que siguen activas (devoluciones y webhooks de pagos viejos)
+WOMPI_PUBLIC_KEY=pub_test_…         # llaves de tu cuenta sandbox de Wompi
+WOMPI_PRIVATE_KEY=prv_test_…
+WOMPI_INTEGRITY_SECRET=test_integrity_…
+WOMPI_EVENTS_SECRET=test_events_…
+STRIPE_PUBLISHABLE_KEY=pk_test_…    # o las de Stripe en modo test
+STRIPE_SECRET_KEY=sk_test_…
+STRIPE_WEBHOOK_SECRET=whsec_…
+```
+
+Las llaves se sacan del panel de cada pasarela (cuenta de pruebas gratuita). Para recibir sus webhooks en tu máquina hace falta exponer `http://localhost:3005/webhooks/<pasarela>` con un túnel (por ejemplo `stripe listen --forward-to localhost:3005/webhooks/stripe`, o ngrok para Wompi) y registrar esa URL en su panel.
+
+`./scripts/smoke-failures.sh` prueba los fallos con el simulador: reintentos con espera, webhook perdido rescatado por la conciliación, cancelación con devolución, devolución fallida, DLQ y plazo de pago vencido. Arranca orders y payments con `ORDERS_PAYMENT_TIMEOUT_SECONDS=60 PAYMENTS_RECONCILE_AFTER_SECONDS=10` para no esperar 15 minutos.
 
 ## Comandos
 
@@ -173,3 +202,11 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Clave de API del comercio** para cobrar en la pasarela, comparada en tiempo constante.
 - **Pedidos privados**: un cliente solo ve los suyos; uno ajeno responde 404, como si no existiera.
 - **Precio congelado**: el pedido copia el precio del momento de la compra; si catalog lo cambia después, el pedido no cambia.
+
+## Seguridad de la fase 4
+
+- **Secretos de cada pasarela solo en `.env`**: el servicio no arranca si falta una llave de una pasarela activa, y en producción rechaza el simulador y las llaves de sandbox. `GET /api/payments/config` solo devuelve la llave pública.
+- **Webhooks de Wompi y Stripe verificados** con su firma (checksum SHA-256 / HMAC), comparada en tiempo constante; un webhook de una pasarela que no está activa responde 404.
+- **El email del cobro sale del token de sesión**, no del cuerpo de la petición.
+- **DLQ solo para ADMIN**, revisado también en cada servicio; solo se pueden reenviar mensajes de las colas propias del servicio.
+- **Devolución automática** de cualquier cobro que llegue para un pedido ya cerrado: el cliente nunca paga por algo que no recibe.

@@ -1,13 +1,16 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { LocksModule } from '@nestjs/locks';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TerminusModule } from '@nestjs/terminus';
 import {
+  PostgresLockStore,
   PostgresModule,
   ServiceHealthController,
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { MessagingModule } from '@bookstore/messaging';
+import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
 import { inventoryEnvSchema } from './config/inventory.env.js';
 import { InventoryService } from './domain/inventory.service.js';
 import { ReservationsService } from './domain/reservations.service.js';
@@ -23,8 +26,11 @@ import {
   INVENTORY_COMMANDS_QUEUE,
   InventoryCommandsConsumer,
 } from './infrastructure/messaging/inventory-commands.consumer.js';
+import { InboxCleanupJob } from './infrastructure/jobs/inbox-cleanup.job.js';
 import { InventoryRpcHandlers } from './infrastructure/messaging/inventory-rpc.handlers.js';
 import { RabbitInventoryEventsPublisher } from './infrastructure/messaging/rabbit-inventory-events.publisher.js';
+
+const CONSUMER_QUEUES = [CATALOG_BOOKS_QUEUE, INVENTORY_COMMANDS_QUEUE];
 
 @Module({
   imports: [
@@ -36,9 +42,15 @@ import { RabbitInventoryEventsPublisher } from './infrastructure/messaging/rabbi
     createLoggerModule('inventory'),
     MessagingModule.forService({
       service: 'inventory',
-      deadLetterQueues: [CATALOG_BOOKS_QUEUE, INVENTORY_COMMANDS_QUEUE],
+      consumerQueues: CONSUMER_QUEUES,
+    }),
+    DeadLettersModule.forService({
+      service: 'inventory',
+      queues: CONSUMER_QUEUES,
     }),
     PostgresModule.forService({ service: 'inventory', schema }),
+    ScheduleModule.forRoot(),
+    LocksModule.forRoot({ ttl: '60s' }),
     TerminusModule,
   ],
   controllers: [ServiceHealthController],
@@ -48,6 +60,8 @@ import { RabbitInventoryEventsPublisher } from './infrastructure/messaging/rabbi
     InventoryRpcHandlers,
     CatalogBooksConsumer,
     InventoryCommandsConsumer,
+    InboxCleanupJob,
+    PostgresLockStore,
     { provide: INVENTORY_PORTS.CLOCK, useValue: () => new Date() },
     {
       provide: INVENTORY_PORTS.RESERVATIONS,

@@ -6,11 +6,15 @@ export const RESERVATION_EVENTS = {
   RESERVATION_FAILED: 'stock.reservation-failed',
   COMMITTED: 'stock.committed',
   RELEASED: 'stock.released',
+  RESTOCKED: 'stock.restocked',
 } as const;
 
 export const PAYMENT_EVENTS = {
   SUCCEEDED: 'payment.succeeded',
   FAILED: 'payment.failed',
+  REFUNDED: 'payment.refunded',
+  /** La pasarela no pudo devolver el dinero: requiere intervención manual. */
+  REFUND_FAILED: 'payment.refund-failed',
 } as const;
 
 /** Lo que orders anuncia al resto del sistema (notifications los usará en la fase 6). */
@@ -19,6 +23,8 @@ export const ORDER_EVENTS = {
   CONFIRMED: 'order.confirmed',
   REJECTED: 'order.rejected',
   PAYMENT_FAILED: 'order.payment-failed',
+  EXPIRED: 'order.expired',
+  CANCELLED: 'order.cancelled',
 } as const;
 
 export const stockReservedSchema = z.object({
@@ -53,6 +59,18 @@ export const paymentFailedSchema = z.object({
   reason: z.string().min(1),
 });
 
+export const paymentRefundedSchema = z.object({
+  paymentId: z.uuid(),
+  orderId: z.uuid(),
+  amountCents: z.number().int().positive(),
+});
+
+export const paymentRefundFailedSchema = z.object({
+  paymentId: z.uuid(),
+  orderId: z.uuid(),
+  reason: z.string().min(1),
+});
+
 export const orderEventSchema = z.object({
   orderId: z.uuid(),
   customerId: z.uuid(),
@@ -69,6 +87,10 @@ export type StockReservationFailedPayload = z.infer<
 export type StockOrderRefPayload = z.infer<typeof stockOrderRefSchema>;
 export type PaymentSucceededPayload = z.infer<typeof paymentSucceededSchema>;
 export type PaymentFailedPayload = z.infer<typeof paymentFailedSchema>;
+export type PaymentRefundedPayload = z.infer<typeof paymentRefundedSchema>;
+export type PaymentRefundFailedPayload = z.infer<
+  typeof paymentRefundFailedSchema
+>;
 export type OrderEventPayload = z.infer<typeof orderEventSchema>;
 
 export const SAGA_EVENTS_SCHEMA_VERSION = 1;

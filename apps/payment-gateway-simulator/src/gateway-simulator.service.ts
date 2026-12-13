@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import type {
   Charge,
   CreateChargeRequest,
+  CreateRefundRequest,
+  Refund,
   TokenizeCardRequest,
 } from '@bookstore/contracts';
 import {
@@ -60,6 +62,9 @@ export class GatewaySimulatorService {
   private readonly charges = new Map<string, Charge>();
   private readonly byIdempotencyKey = new Map<string, StoredCharge>();
   private readonly flakyAttempts = new Map<string, number>();
+  private readonly refunds = new Map<string, Refund>();
+  private readonly refundsByKey = new Map<string, string>();
+  private readonly scenarioByCharge = new Map<string, Scenario>();
 
   constructor(
     private readonly webhooks: WebhookSender,
@@ -149,6 +154,7 @@ export class GatewaySimulatorService {
     };
     this.charges.set(charge.id, charge);
     this.byIdempotencyKey.set(idempotencyKey, { charge, requestHash });
+    this.scenarioByCharge.set(charge.id, token.scenario);
     this.logger.log({
       msg: 'Cargo creado',
       chargeId: charge.id,
@@ -170,7 +176,90 @@ export class GatewaySimulatorService {
     return charge;
   }
 
-  /** Fallos de infraestructura de la pasarela (los maneja payments en la fase 4). */
+  /**
+   * Devuelve el dinero de un cargo aprobado (total). Idempotente por
+   * Idempotency-Key; el resultado llega por webhook, como el del cobro.
+   */
+  createRefund(
+    idempotencyKey: string,
+    request: CreateRefundRequest,
+  ): { created: boolean; refund: Refund } {
+    const previous = this.refundsByKey.get(idempotencyKey);
+    if (previous) {
+      const refund = this.refunds.get(previous);
+      if (refund) return { created: false, refund };
+    }
+    const charge = this.getCharge(request.chargeId);
+    if (charge.status !== 'succeeded') {
+      throw gatewayError(
+        HttpStatus.BAD_REQUEST,
+        'charge_not_refundable',
+        'Solo se devuelve un cargo aprobado',
+      );
+    }
+    if (request.amountCents !== charge.amountCents) {
+      throw gatewayError(
+        HttpStatus.BAD_REQUEST,
+        'amount_mismatch',
+        'Solo se admiten devoluciones totales',
+      );
+    }
+    const alreadyRefunded = [...this.refunds.values()].some(
+      (r) => r.chargeId === charge.id && r.status !== 'failed',
+    );
+    if (alreadyRefunded) {
+      throw gatewayError(
+        HttpStatus.BAD_REQUEST,
+        'charge_already_refunded',
+        'El cargo ya fue devuelto',
+      );
+    }
+    const refund: Refund = {
+      id: newId('re'),
+      chargeId: charge.id,
+      status: 'pending',
+      amountCents: request.amountCents,
+      metadata: charge.metadata,
+    };
+    this.refunds.set(refund.id, refund);
+    this.refundsByKey.set(idempotencyKey, refund.id);
+    this.logger.log({ msg: 'Devolución creada', refundId: refund.id });
+    void this.settleRefundLater(refund.id);
+    return { created: true, refund };
+  }
+
+  getRefund(id: string): Refund {
+    const refund = this.refunds.get(id);
+    if (!refund) {
+      throw gatewayError(
+        HttpStatus.NOT_FOUND,
+        'not_found',
+        'Devolución no encontrada',
+      );
+    }
+    return refund;
+  }
+
+  private async settleRefundLater(refundId: string): Promise<void> {
+    await delay(this.config.get<number>('SIMULATOR_WEBHOOK_DELAY_MS', 300));
+    const current = this.refunds.get(refundId);
+    if (!current) return;
+    const fails =
+      this.scenarioByCharge.get(current.chargeId) === SCENARIOS.REFUND_FAILS;
+    const settled: Refund = {
+      ...current,
+      status: fails ? 'failed' : 'succeeded',
+    };
+    this.refunds.set(refundId, settled);
+    await this.webhooks.send({
+      id: newId('evt'),
+      type: fails ? 'refund.failed' : 'refund.succeeded',
+      created: Math.floor(Date.now() / 1000),
+      data: settled,
+    });
+  }
+
+  /** Fallos de infraestructura de la pasarela: payments los reintenta con espera. */
   private async misbehave(
     scenario: Scenario,
     idempotencyKey: string,
@@ -220,6 +309,10 @@ export class GatewaySimulatorService {
       created: Math.floor(Date.now() / 1000),
       data: settled,
     };
+    if (scenario === SCENARIOS.LOST_WEBHOOK) {
+      this.logger.warn({ msg: 'Webhook "perdido" a propósito', chargeId });
+      return;
+    }
     await this.webhooks.send(event);
     if (scenario === SCENARIOS.DUPLICATE_WEBHOOK) {
       // Las pasarelas reales a veces entregan el mismo webhook más de una vez.

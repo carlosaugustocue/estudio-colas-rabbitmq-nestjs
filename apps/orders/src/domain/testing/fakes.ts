@@ -7,6 +7,7 @@ import type {
   OrderSummary,
   Page,
   Pagination,
+  PaymentMethod,
 } from '@bookstore/contracts';
 import {
   STORE_CURRENCY,
@@ -31,7 +32,8 @@ interface BookRow {
 
 interface StoredOrder {
   order: Order;
-  paymentToken: string | null;
+  customerEmail: string | null;
+  paymentMethod: PaymentMethod | null;
   correlationId: string | null;
 }
 
@@ -117,7 +119,8 @@ export class InMemoryOrders implements OrdersRepository {
     };
     this.orders.set(order.id, {
       order,
-      paymentToken: o.paymentToken,
+      customerEmail: o.customerEmail,
+      paymentMethod: o.paymentMethod,
       correlationId: o.correlationId,
     });
     this.carts.delete(o.customerId);
@@ -152,7 +155,7 @@ export class InMemoryOrders implements OrdersRepository {
     }
     const next: StoredOrder = {
       ...stored,
-      paymentToken: r.clearPaymentToken ? null : stored.paymentToken,
+      paymentMethod: r.clearPaymentMethod ? null : stored.paymentMethod,
       order: {
         ...order,
         status: r.to,
@@ -178,14 +181,42 @@ export class InMemoryOrders implements OrdersRepository {
     }
   }
 
-  private saga({ order, paymentToken, correlationId }: StoredOrder): SagaOrder {
+  readonly notedMessages = new Set<string>();
+
+  async addNote(
+    orderId: string,
+    note: string,
+    messageId: string,
+  ): Promise<boolean> {
+    const stored = this.orders.get(orderId);
+    if (!stored || this.notedMessages.has(messageId)) return false;
+    this.notedMessages.add(messageId);
+    const entry = {
+      status: stored.order.status,
+      note,
+      at: new Date().toISOString(),
+    };
+    this.orders.set(orderId, {
+      ...stored,
+      order: { ...stored.order, history: [...stored.order.history, entry] },
+    });
+    return true;
+  }
+
+  private saga({
+    order,
+    customerEmail,
+    paymentMethod,
+    correlationId,
+  }: StoredOrder): SagaOrder {
     return {
       id: order.id,
       customerId: order.customerId,
       status: order.status,
       totalCents: order.totalCents,
       currency: order.currency,
-      paymentToken,
+      customerEmail,
+      paymentMethod,
       correlationId,
       items: order.items.map((i) => ({
         bookId: i.bookId,
@@ -196,7 +227,7 @@ export class InMemoryOrders implements OrdersRepository {
 }
 
 export interface SentMessage {
-  kind: 'command' | 'event';
+  kind: 'command' | 'event' | 'timer';
   routingKey: string;
   payload: object;
   trace: MessageTrace;
@@ -221,6 +252,18 @@ export class RecordingMessenger implements SagaMessenger {
     trace: MessageTrace,
   ): Promise<void> {
     this.record({ kind: 'event', routingKey, payload, trace });
+  }
+
+  async schedulePaymentDeadline(
+    orderId: string,
+    trace: MessageTrace,
+  ): Promise<void> {
+    this.record({
+      kind: 'timer',
+      routingKey: 'payment-deadline',
+      payload: { orderId },
+      trace,
+    });
   }
 
   keys(): string[] {

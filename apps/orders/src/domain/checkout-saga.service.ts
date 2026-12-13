@@ -6,14 +6,20 @@ import {
   type ChargePaymentCommand,
   type MessageMetadata,
   type MessageTrace,
+  type OrderStatus,
   type PaymentFailedPayload,
+  type PaymentRefundFailedPayload,
+  type PaymentRefundedPayload,
   type PaymentSucceededPayload,
+  type RefundPaymentCommand,
   type StockReservationFailedPayload,
   type StockReservedPayload,
 } from '@bookstore/contracts';
 import { traceFrom } from '@bookstore/messaging';
 import { orderEvent } from './orders.service.js';
 import {
+  AWAITING_PAYMENT,
+  OPEN_UNPAID,
   ORDERS_PORTS,
   type OrdersRepository,
   type SagaMessenger,
@@ -27,8 +33,17 @@ type Moved = Extract<TransitionOutcome, { kind: 'applied' | 'already' }>;
 const moved = (o: TransitionOutcome): o is Moved =>
   o.kind === 'applied' || o.kind === 'already';
 
-/** Estados desde los que un resultado de pago todavía se acepta. */
-const AWAITING_PAYMENT = ['STOCK_RESERVED', 'PAYMENT_PENDING'] as const;
+/** El pedido se cerró sin venta: lo que llegue tarde (stock o dinero) hay que devolverlo. */
+const CLOSED_WITHOUT_SALE: readonly OrderStatus[] = [
+  'EXPIRED',
+  'CANCELLED',
+  'PAYMENT_FAILED',
+  'REJECTED',
+];
+
+export interface PaymentDeadline {
+  orderId: string;
+}
 
 /**
  * Orquestador de la saga de checkout. Escucha las respuestas de inventory y
@@ -38,10 +53,14 @@ const AWAITING_PAYMENT = ['STOCK_RESERVED', 'PAYMENT_PENDING'] as const;
  *      │                                                            │
  *      └─stock.reservation-failed─▶ REJECTED        payment.succeeded ─▶ CONFIRMED  (+ inventory.commit)
  *                                                   payment.failed    ─▶ PAYMENT_FAILED (+ inventory.release)
+ *   (sin pago a tiempo) ─plazo vencido─▶ EXPIRED (+ inventory.release)
  *
  * Cada paso es "cambiar estado y luego publicar". Si la publicación falla, el
  * mensaje se reintenta: el estado ya cambió (outcome "already") y se vuelve a
  * publicar. Quien recibe es idempotente, así que repetir no hace daño.
+ *
+ * Lo que llega tarde se compensa: una reserva para un pedido ya cerrado se
+ * libera, y un pago aprobado para un pedido que ya no lo espera se devuelve.
  */
 @Injectable()
 export class CheckoutSagaService {
@@ -63,21 +82,34 @@ export class CheckoutSagaService {
       note: 'Stock reservado',
     });
     if (!moved(reserved)) {
+      if (
+        reserved.kind === 'ignored' &&
+        CLOSED_WITHOUT_SALE.includes(reserved.current)
+      ) {
+        // Se canceló o venció mientras inventario reservaba: se devuelven las unidades.
+        await this.messenger.command(
+          INVENTORY_COMMANDS.RELEASE,
+          { orderId: event.orderId, reason: `Pedido ${reserved.current}` },
+          traceFrom(meta),
+        );
+        return 'late-reservation-released';
+      }
       return this.skip('stock.reserved', event.orderId, reserved);
     }
     const order = reserved.order;
-    if (!order.paymentToken) {
-      // No debería pasar: el token solo se borra al llegar a un estado final.
-      this.logger.error({ msg: 'Pedido sin token de pago', orderId: order.id });
-      return 'missing-token';
+    if (!order.paymentMethod || !order.customerEmail) {
+      // No debería pasar: el medio de pago solo se borra al llegar a un estado final.
+      this.logger.error({ msg: 'Pedido sin medio de pago', orderId: order.id });
+      return 'missing-payment-method';
     }
 
     const charge: ChargePaymentCommand = {
       orderId: order.id,
       customerId: order.customerId,
+      customerEmail: order.customerEmail,
       amountCents: order.totalCents,
       currency: order.currency,
-      paymentToken: order.paymentToken,
+      paymentMethod: order.paymentMethod,
     };
     await this.messenger.command(
       PAYMENT_COMMANDS.CHARGE,
@@ -104,7 +136,7 @@ export class CheckoutSagaService {
       to: 'REJECTED',
       note: reason,
       failureReason: reason,
-      clearPaymentToken: true,
+      clearPaymentMethod: true,
     });
     if (!moved(rejected)) {
       return this.skip('stock.reservation-failed', event.orderId, rejected);
@@ -126,16 +158,26 @@ export class CheckoutSagaService {
       from: AWAITING_PAYMENT,
       to: 'CONFIRMED',
       note: 'Pago aprobado',
-      clearPaymentToken: true,
+      clearPaymentMethod: true,
     });
     if (!moved(confirmed)) {
       if (confirmed.kind === 'ignored') {
-        // Cobro aprobado para un pedido que ya no lo espera: hará falta un reembolso (fase 4).
+        // Cobró, pero el pedido ya no lo esperaba (venció, se canceló, se dio por fallido).
+        const refund: RefundPaymentCommand = {
+          orderId: event.orderId,
+          reason: `Pago recibido con el pedido en ${confirmed.current}`,
+        };
+        await this.messenger.command(
+          PAYMENT_COMMANDS.REFUND,
+          refund,
+          traceFrom(meta),
+        );
         this.logger.warn({
-          msg: 'Pago aprobado para un pedido que no lo esperaba',
+          msg: 'Pago aprobado para un pedido que no lo esperaba: se devuelve',
           orderId: event.orderId,
           status: confirmed.current,
         });
+        return 'late-payment-refunded';
       }
       return this.skip('payment.succeeded', event.orderId, confirmed);
     }
@@ -164,7 +206,7 @@ export class CheckoutSagaService {
       to: 'PAYMENT_FAILED',
       note: reason,
       failureReason: reason,
-      clearPaymentToken: true,
+      clearPaymentMethod: true,
     });
     if (!moved(failed)) {
       return this.skip('payment.failed', event.orderId, failed);
@@ -182,6 +224,67 @@ export class CheckoutSagaService {
       trace,
     );
     return 'payment-failed';
+  }
+
+  /** Venció el plazo para pagar: si el pedido sigue sin cobrarse, se cierra y se libera el stock. */
+  async onPaymentDeadline(
+    deadline: PaymentDeadline,
+    meta: MessageMetadata,
+  ): Promise<string> {
+    const reason = 'No se completó el pago a tiempo';
+    const expired = await this.orders.transition({
+      orderId: deadline.orderId,
+      from: OPEN_UNPAID,
+      to: 'EXPIRED',
+      note: reason,
+      failureReason: reason,
+      clearPaymentMethod: true,
+    });
+    if (!moved(expired)) {
+      // Lo normal: el pedido ya se confirmó o se cerró antes del plazo.
+      return expired.kind === 'ignored' ? 'already-settled' : expired.kind;
+    }
+    const trace = this.trace(expired.order, meta);
+    await this.messenger.command(
+      INVENTORY_COMMANDS.RELEASE,
+      { orderId: deadline.orderId, reason },
+      trace,
+    );
+    await this.messenger.event(
+      ORDER_EVENTS.EXPIRED,
+      orderEvent(expired.order, reason),
+      trace,
+    );
+    return 'expired';
+  }
+
+  async onPaymentRefunded(
+    event: PaymentRefundedPayload,
+    meta: MessageMetadata,
+  ): Promise<string> {
+    const noted = await this.orders.addNote(
+      event.orderId,
+      'Dinero devuelto al cliente',
+      meta.messageId,
+    );
+    return noted ? 'noted' : 'duplicate';
+  }
+
+  async onPaymentRefundFailed(
+    event: PaymentRefundFailedPayload,
+    meta: MessageMetadata,
+  ): Promise<string> {
+    this.logger.error({
+      msg: 'No se pudo devolver el dinero: requiere revisión manual',
+      orderId: event.orderId,
+      reason: event.reason,
+    });
+    const noted = await this.orders.addNote(
+      event.orderId,
+      `La devolución falló (${event.reason}): requiere revisión manual`,
+      meta.messageId,
+    );
+    return noted ? 'noted' : 'duplicate';
   }
 
   /** El correlationId del pedido sigue viajando; la causa es el mensaje que se está procesando. */

@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type {
   ChargePaymentCommand,
   MessageMetadata,
-  WebhookEvent,
 } from '@bookstore/contracts';
-import { GatewayUnavailableError } from './ports.js';
+import { GatewayUnavailableError } from './payment-provider.js';
 import { PaymentsService } from './payments.service.js';
+import { ReconciliationService } from './reconciliation.service.js';
 import {
-  FakeGateway,
+  FakeProvider,
+  FakeRegistry,
   InMemoryPayments,
   RecordingPaymentEvents,
 } from './testing/fakes.js';
@@ -19,164 +20,307 @@ const meta: MessageMetadata = {
   occurredAt: '2026-06-01T10:00:00.000Z',
   schemaVersion: 1,
 };
+const FIRST = { attempt: 1, isFinalAttempt: false };
+const LAST = { attempt: 4, isFinalAttempt: true };
+const AMOUNT = 4_500_000;
 
 const command = (): ChargePaymentCommand => ({
   orderId: randomUUID(),
   customerId: randomUUID(),
-  amountCents: 4_500_000,
+  customerEmail: 'lectora@libros.co',
+  amountCents: AMOUNT,
   currency: 'COP',
-  paymentToken: 'tok_abcdefghijklmnop1234',
+  paymentMethod: { token: 'tok_abcdefghijklmnop1234' },
 });
 
-function setup() {
+function setup(activeName: 'simulator' | 'stripe' = 'simulator') {
   const payments = new InMemoryPayments();
-  const gateway = new FakeGateway();
+  const provider = new FakeProvider(activeName);
   const events = new RecordingPaymentEvents();
-  return {
-    service: new PaymentsService(payments, gateway, events),
-    payments,
-    gateway,
-    events,
-  };
+  const registry = new FakeRegistry(provider);
+  const service = new PaymentsService(payments, registry, events);
+  const reconciliation = new ReconciliationService(payments, registry, service);
+  return { service, reconciliation, payments, provider, events };
 }
 
-const webhook = (
+type Setup = ReturnType<typeof setup>;
+const only = (s: Setup) => [...s.payments.rows.values()][0];
+
+const chargeNotification = (
   paymentId: string,
-  orderId: string,
-  overrides: Partial<WebhookEvent> & { amountCents?: number } = {},
-): WebhookEvent => ({
-  id: overrides.id ?? 'evt_1',
-  type: overrides.type ?? 'charge.succeeded',
-  created: 1_800_000_000,
-  data: {
-    id: 'ch_test',
-    status: overrides.type === 'charge.failed' ? 'failed' : 'succeeded',
-    amountCents: overrides.amountCents ?? 4_500_000,
-    currency: 'COP',
-    failureCode:
-      overrides.type === 'charge.failed' ? 'insufficient_funds' : null,
-    metadata: { paymentId, orderId },
-  },
+  outcome: 'succeeded' | 'failed',
+  eventId = 'evt_1',
+) => ({
+  type: 'charge' as const,
+  eventId,
+  paymentId,
+  chargeId: 'ch_1',
+  amountCents: AMOUNT,
+  outcome,
+  failureCode: outcome === 'failed' ? 'insufficient_funds' : null,
 });
 
-describe('PaymentsService.charge', () => {
-  it('crea el pago, lo manda a la pasarela con su id como Idempotency-Key y queda PROCESSING', async () => {
-    const s = setup();
-    expect(await s.service.charge(command(), meta)).toBe('sent-to-gateway');
+async function paid(s: Setup) {
+  const cmd = command();
+  await s.service.charge(cmd, meta, FIRST);
+  await s.service.onNotification(chargeNotification(only(s).id, 'succeeded'));
+  s.events.published.length = 0;
+  return { cmd, payment: only(s) };
+}
 
-    const [payment] = s.payments.rows.values();
-    expect(payment).toMatchObject({
+describe('cobro', () => {
+  it('pasarela asíncrona (Wompi, simulador): queda PROCESSING y espera el webhook', async () => {
+    const s = setup();
+    expect(await s.service.charge(command(), meta, FIRST)).toBe(
+      'sent-to-gateway',
+    );
+    expect(only(s)).toMatchObject({
       status: 'PROCESSING',
-      providerChargeId: 'ch_test',
+      providerChargeId: 'ch_1',
+      provider: 'simulator',
     });
-    expect(s.gateway.requests[0].paymentId).toBe(payment.id);
-    expect(s.events.published).toHaveLength(0); // el resultado llega después, por webhook
+    expect(s.provider.charges[0]).toMatchObject({
+      paymentId: only(s).id,
+      customerEmail: 'lectora@libros.co',
+    });
+    expect(s.events.published).toHaveLength(0);
+  });
+
+  it('pasarela síncrona (Stripe): el resultado se aplica y se anuncia de inmediato', async () => {
+    const s = setup('stripe');
+    s.provider.nextCharge = {
+      kind: 'settled',
+      chargeId: 'pi_1',
+      succeeded: true,
+      failureCode: null,
+    };
+    expect(await s.service.charge(command(), meta, FIRST)).toBe('charged');
+    expect(only(s).status).toBe('SUCCEEDED');
+    expect(s.events.names()).toEqual(['payment.succeeded']);
+  });
+
+  it('el webhook que llega después de una respuesta síncrona se ignora', async () => {
+    const s = setup('stripe');
+    s.provider.nextCharge = {
+      kind: 'settled',
+      chargeId: 'pi_1',
+      succeeded: false,
+      failureCode: 'card_declined',
+    };
+    await s.service.charge(command(), meta, FIRST);
+    expect(
+      await s.service.onNotification(
+        chargeNotification(only(s).id, 'failed', 'evt_stripe'),
+      ),
+    ).toBe('already-final');
+    expect(s.events.names()).toEqual(['payment.failed']);
   });
 
   it('el mismo comando repetido no vuelve a llamar a la pasarela', async () => {
     const s = setup();
     const cmd = command();
-    await s.service.charge(cmd, meta);
-    expect(await s.service.charge(cmd, { ...meta, messageId: 'cmd-2' })).toBe(
-      'duplicate',
-    );
-    expect(s.gateway.requests).toHaveLength(1);
-    expect(s.payments.rows.size).toBe(1);
+    await s.service.charge(cmd, meta, FIRST);
+    expect(await s.service.charge(cmd, meta, FIRST)).toBe('duplicate');
+    expect(s.provider.charges).toHaveLength(1);
   });
 
-  it('pasarela caída: lanza para reintentar, y el reintento usa el mismo pago (misma Idempotency-Key)', async () => {
+  it('pasarela caída: lanza para reintentar con espera, con el mismo pago', async () => {
     const s = setup();
     const cmd = command();
-    s.gateway.next = 'unavailable';
-    await expect(s.service.charge(cmd, meta)).rejects.toBeInstanceOf(
+    s.provider.nextCharge = 'unavailable';
+    await expect(s.service.charge(cmd, meta, FIRST)).rejects.toBeInstanceOf(
       GatewayUnavailableError,
     );
-
-    s.gateway.next = { kind: 'accepted', chargeId: 'ch_2' };
-    await s.service.charge(cmd, meta);
-    expect(new Set(s.gateway.requests.map((r) => r.paymentId)).size).toBe(1);
+    s.provider.nextCharge = { kind: 'pending', chargeId: 'ch_1' };
+    await s.service.charge(cmd, meta, { attempt: 2, isFinalAttempt: false });
+    expect(new Set(s.provider.charges.map((c) => c.paymentId)).size).toBe(1);
   });
 
-  it('rechazo directo de la pasarela (ej. token inválido) → FAILED y payment.failed', async () => {
+  it('en el último intento con la pasarela caída, se rinde: FAILED gateway_unavailable y payment.failed', async () => {
     const s = setup();
-    s.gateway.next = { kind: 'rejected', code: 'invalid_token' };
-    expect(await s.service.charge(command(), meta)).toBe('rejected-by-gateway');
+    s.provider.nextCharge = 'unavailable';
+    expect(await s.service.charge(command(), meta, LAST)).toBe('gave-up');
+    expect(only(s)).toMatchObject({
+      status: 'FAILED',
+      failureCode: 'gateway_unavailable',
+    });
+    expect(s.events.names()).toEqual(['payment.failed']);
+  });
+
+  it('si después la pasarela avisa que sí cobró, manda la pasarela: SUCCEEDED y payment.succeeded', async () => {
+    const s = setup();
+    s.provider.nextCharge = 'unavailable';
+    await s.service.charge(command(), meta, LAST);
+    expect(
+      await s.service.onNotification(
+        chargeNotification(only(s).id, 'succeeded'),
+      ),
+    ).toBe('applied');
+    expect(s.events.names()).toEqual(['payment.failed', 'payment.succeeded']);
+  });
+
+  it('rechazo directo (token inválido) → FAILED con el código de la pasarela', async () => {
+    const s = setup();
+    s.provider.nextCharge = { kind: 'rejected', code: 'invalid_token' };
+    await s.service.charge(command(), meta, FIRST);
     expect(s.events.published[0]).toMatchObject({
       event: 'payment.failed',
       payload: { reason: 'invalid_token' },
       trace: { correlationId: 'pedido-abc' },
     });
   });
+
+  it('webhook duplicado y monto que no coincide se ignoran', async () => {
+    const s = setup();
+    await s.service.charge(command(), meta, FIRST);
+    const n = chargeNotification(only(s).id, 'succeeded');
+    await s.service.onNotification(n);
+    expect(await s.service.onNotification(n)).toBe('duplicate');
+    expect(
+      await s.service.onNotification({
+        ...n,
+        eventId: 'evt_2',
+        amountCents: 1,
+      }),
+    ).toBe('amount-mismatch');
+    expect(s.events.names()).toEqual(['payment.succeeded']);
+  });
 });
 
-describe('PaymentsService.onGatewayEvent', () => {
-  async function processing(s: ReturnType<typeof setup>) {
-    await s.service.charge(command(), meta);
-    return [...s.payments.rows.values()][0];
-  }
-
-  it('charge.succeeded → SUCCEEDED y payment.succeeded con el correlationId del pedido', async () => {
+describe('devolución', () => {
+  it('pasarela que devuelve al instante → REFUNDED y payment.refunded', async () => {
     const s = setup();
-    const payment = await processing(s);
+    const { cmd } = await paid(s);
+    s.provider.nextRefund = { kind: 'succeeded', refundId: 're_9' };
     expect(
-      await s.service.onGatewayEvent(webhook(payment.id, payment.orderId)),
-    ).toBe('applied');
-    expect(s.events.published[0]).toMatchObject({
-      event: 'payment.succeeded',
-      payload: { orderId: payment.orderId, amountCents: 4_500_000 },
-      trace: { correlationId: 'pedido-abc', causationId: 'evt_1' },
+      await s.service.refund(
+        { orderId: cmd.orderId, reason: 'Cancelado' },
+        meta,
+        FIRST,
+      ),
+    ).toBe('refunded');
+    expect(only(s)).toMatchObject({ status: 'REFUNDED', refundId: 're_9' });
+    expect(s.provider.refunds[0]).toMatchObject({
+      chargeId: 'ch_1',
+      amountCents: AMOUNT,
     });
+    expect(s.events.names()).toEqual(['payment.refunded']);
   });
 
-  it('charge.failed → FAILED y payment.failed con el motivo de la pasarela', async () => {
+  it('devolución asíncrona: REFUND_PENDING hasta que llega la notificación', async () => {
     const s = setup();
-    const payment = await processing(s);
-    await s.service.onGatewayEvent(
-      webhook(payment.id, payment.orderId, { type: 'charge.failed' }),
+    const { cmd, payment } = await paid(s);
+    await s.service.refund(
+      { orderId: cmd.orderId, reason: 'Cancelado' },
+      meta,
+      FIRST,
     );
-    expect(s.events.published[0]).toMatchObject({
-      event: 'payment.failed',
-      payload: { reason: 'insufficient_funds' },
+    expect(only(s).status).toBe('REFUND_PENDING');
+    await s.service.onNotification({
+      type: 'refund',
+      eventId: 'evt_r',
+      paymentId: payment.id,
+      refundId: 're_1',
+      outcome: 'succeeded',
+      reason: null,
     });
+    expect(s.events.names()).toEqual(['payment.refunded']);
   });
 
-  it('webhook duplicado: se ignora, no se anuncia dos veces', async () => {
+  it('dos comandos de devolución iguales solo devuelven una vez', async () => {
     const s = setup();
-    const payment = await processing(s);
-    const event = webhook(payment.id, payment.orderId);
-    await s.service.onGatewayEvent(event);
-    expect(await s.service.onGatewayEvent(event)).toBe('duplicate');
+    const { cmd } = await paid(s);
+    await s.service.refund({ orderId: cmd.orderId, reason: 'x' }, meta, FIRST);
+    expect(
+      await s.service.refund(
+        { orderId: cmd.orderId, reason: 'x' },
+        meta,
+        FIRST,
+      ),
+    ).toBe('nothing-to-refund:REFUND_PENDING');
+    expect(s.provider.refunds).toHaveLength(1);
+  });
+
+  it('pasarela caída: suelta el reclamo y lanza para reintentar', async () => {
+    const s = setup();
+    const { cmd } = await paid(s);
+    s.provider.nextRefund = 'unavailable';
+    await expect(
+      s.service.refund({ orderId: cmd.orderId, reason: 'x' }, meta, FIRST),
+    ).rejects.toBeInstanceOf(GatewayUnavailableError);
+    expect(only(s).status).toBe('SUCCEEDED');
+  });
+
+  it('en el último intento → REFUND_FAILED y payment.refund-failed (revisión manual)', async () => {
+    const s = setup();
+    const { cmd } = await paid(s);
+    s.provider.nextRefund = 'unavailable';
+    expect(
+      await s.service.refund({ orderId: cmd.orderId, reason: 'x' }, meta, LAST),
+    ).toBe('refund-failed');
+    expect(only(s).status).toBe('REFUND_FAILED');
+    expect(s.events.names()).toEqual(['payment.refund-failed']);
+  });
+
+  it('no se devuelve lo que no se cobró', async () => {
+    const s = setup();
+    expect(
+      await s.service.refund(
+        { orderId: randomUUID(), reason: 'x' },
+        meta,
+        FIRST,
+      ),
+    ).toBe('no-payment');
+    s.provider.nextCharge = { kind: 'rejected', code: 'invalid_token' };
+    const cmd = command();
+    await s.service.charge(cmd, meta, FIRST);
+    expect(
+      await s.service.refund(
+        { orderId: cmd.orderId, reason: 'x' },
+        meta,
+        FIRST,
+      ),
+    ).toBe('nothing-to-refund:FAILED');
+    expect(s.provider.refunds).toHaveLength(0);
+  });
+});
+
+describe('conciliación', () => {
+  it('un pago PROCESSING sin webhook se resuelve preguntándole a la pasarela', async () => {
+    const s = setup();
+    await s.service.charge(command(), meta, FIRST);
+    s.provider.chargeLookup = { status: 'succeeded' };
+    const report = await s.reconciliation.reconcile(
+      new Date(Date.now() + 1000),
+    );
+    expect(report).toEqual({ checked: 1, resolved: 1 });
+    expect(only(s).status).toBe('SUCCEEDED');
     expect(s.events.names()).toEqual(['payment.succeeded']);
   });
 
-  it('un monto distinto al del pago se ignora', async () => {
+  it('si la pasarela sigue sin decidir, se deja para la próxima vuelta', async () => {
     const s = setup();
-    const payment = await processing(s);
-    const result = await s.service.onGatewayEvent(
-      webhook(payment.id, payment.orderId, { amountCents: 1 }),
-    );
-    expect(result).toBe('amount-mismatch');
-    expect(s.events.published).toHaveLength(0);
-  });
-
-  it('un pago ya aprobado no se puede volver a cambiar con otro evento', async () => {
-    const s = setup();
-    const payment = await processing(s);
-    await s.service.onGatewayEvent(webhook(payment.id, payment.orderId));
-    const late = await s.service.onGatewayEvent(
-      webhook(payment.id, payment.orderId, {
-        id: 'evt_2',
-        type: 'charge.failed',
-      }),
-    );
-    expect(late).toBe('already-final');
-    expect(s.payments.rows.get(payment.id)?.status).toBe('SUCCEEDED');
-  });
-
-  it('webhook de un pago desconocido → unknown', async () => {
-    const s = setup();
+    await s.service.charge(command(), meta, FIRST);
     expect(
-      await s.service.onGatewayEvent(webhook(randomUUID(), randomUUID())),
-    ).toBe('unknown');
+      await s.reconciliation.reconcile(new Date(Date.now() + 1000)),
+    ).toEqual({ checked: 1, resolved: 0 });
+    expect(only(s).status).toBe('PROCESSING');
+  });
+
+  it('una devolución pendiente también se concilia', async () => {
+    const s = setup();
+    const { cmd } = await paid(s);
+    await s.service.refund({ orderId: cmd.orderId, reason: 'x' }, meta, FIRST);
+    s.provider.refundLookup = { status: 'succeeded' };
+    await s.reconciliation.reconcile(new Date(Date.now() + 1000));
+    expect(only(s).status).toBe('REFUNDED');
+  });
+
+  it('solo mira los que llevan esperando más del umbral', async () => {
+    const s = setup();
+    await s.service.charge(command(), meta, FIRST);
+    expect(
+      await s.reconciliation.reconcile(new Date(Date.now() - 60_000)),
+    ).toEqual({ checked: 0, resolved: 0 });
   });
 });

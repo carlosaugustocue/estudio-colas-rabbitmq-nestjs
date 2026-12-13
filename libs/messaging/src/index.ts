@@ -5,3 +5,5 @@ export * from './messaging.module.js';
 export * from './rabbitmq-uri.js';
 export * from './rpc.js';
 export * from './consumer.js';
+export * from './retry-policy.js';
+export * from './dead-letters.module.js';

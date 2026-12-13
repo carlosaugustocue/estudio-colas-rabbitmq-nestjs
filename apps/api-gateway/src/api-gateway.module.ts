@@ -11,7 +11,9 @@ import {
 } from './diagnostics/system-ping.consumer.js';
 import { GatewayAuthModule } from './auth/auth.module.js';
 import { CatalogGatewayModule } from './catalog/catalog-gateway.module.js';
+import { AdminGatewayModule } from './admin/admin-gateway.module.js';
 import { OrdersGatewayModule } from './orders/orders-gateway.module.js';
+import { PaymentsGatewayModule } from './payments/payments-gateway.module.js';
 import { HealthController } from './health/health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
 import { RpcModule } from './rpc/rpc.module.js';
@@ -39,7 +41,7 @@ class DiagnosticsModule {
     createLoggerModule('gateway'),
     MessagingModule.forService({
       service: 'gateway',
-      deadLetterQueues: [SYSTEM_PING_QUEUE],
+      consumerQueues: [SYSTEM_PING_QUEUE],
     }),
     RedisModule,
     TerminusModule,
@@ -47,6 +49,8 @@ class DiagnosticsModule {
     GatewayAuthModule,
     CatalogGatewayModule,
     OrdersGatewayModule,
+    PaymentsGatewayModule,
+    AdminGatewayModule,
     DiagnosticsModule.register(),
   ],
   controllers: [HealthController],

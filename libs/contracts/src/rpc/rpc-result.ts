@@ -14,6 +14,8 @@ export const RPC_ERROR_CODES = [
   /** Choque con el estado actual: ISBN repetido, versión desactualizada… */
   'CONFLICT',
   'INSUFFICIENT_STOCK',
+  /** Una dependencia externa (la pasarela) no responde: reintentar más tarde. */
+  'UNAVAILABLE',
   'INTERNAL',
 ] as const;
 

@@ -15,7 +15,7 @@ import {
   MAX_UNITS_PER_LINE,
   ORDERS_RPC,
   paginationSchema,
-  paymentTokenSchema,
+  paymentMethodSchema,
   type AccessTokenClaims,
   type Cart,
   type Order,
@@ -33,8 +33,12 @@ const cartItemBodySchema = z.object({
   quantity: z.number().int().min(0).max(MAX_UNITS_PER_LINE),
 });
 
-/** El cliente tokeniza la tarjeta directamente en la pasarela y solo nos manda el token. */
-const checkoutBodySchema = z.object({ paymentToken: paymentTokenSchema });
+/**
+ * El cliente tokeniza la tarjeta directamente en la pasarela y solo nos
+ * manda el token (más, con Wompi, los tokens de aceptación de sus términos).
+ * El email sale del token de sesión, no del cuerpo: nadie cobra a nombre de otro.
+ */
+const checkoutBodySchema = z.object({ payment: paymentMethodSchema });
 
 /** Carrito del usuario autenticado (cualquier rol). */
 @Controller('cart')
@@ -100,7 +104,11 @@ export class OrdersController {
   ): Promise<Order> {
     return this.rpc.call(
       ORDERS_RPC.CHECKOUT,
-      { actor: actorOf(user), paymentToken: body.paymentToken },
+      {
+        actor: actorOf(user),
+        customerEmail: user.email,
+        payment: body.payment,
+      },
       correlationId,
     );
   }
@@ -126,6 +134,24 @@ export class OrdersController {
   ): Promise<Order> {
     return this.rpc.call(
       ORDERS_RPC.GET_ORDER,
+      { actor: actorOf(user), orderId },
+      correlationId,
+    );
+  }
+
+  /**
+   * Cancela el pedido. Si ya estaba pagado, se devuelve el dinero y las
+   * unidades vuelven a bodega (por colas, de forma asíncrona).
+   */
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  cancel(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) orderId: string,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.rpc.call(
+      ORDERS_RPC.CANCEL_ORDER,
       { actor: actorOf(user), orderId },
       correlationId,
     );

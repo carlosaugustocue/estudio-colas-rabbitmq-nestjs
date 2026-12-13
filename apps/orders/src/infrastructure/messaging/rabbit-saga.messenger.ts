@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   EXCHANGES,
   SAGA_COMMANDS_SCHEMA_VERSION,
@@ -8,10 +9,38 @@ import {
 import { EventPublisher } from '@bookstore/messaging';
 import type { SagaMessenger } from '../../domain/ports.js';
 
+/**
+ * Plazos de pago: el temporizador espera en la primera cola (sin
+ * consumidores) y al vencer RabbitMQ lo pasa a la segunda, que consume la saga.
+ */
+export const PAYMENT_DEADLINE_TIMERS_QUEUE = 'orders.payment-deadline-timers';
+export const PAYMENT_DEADLINES_QUEUE = 'orders.payment-deadlines';
+export const PAYMENT_DEADLINE_SCHEMA_VERSION = 1;
+
 /** Comandos por bookstore.commands (direct) y eventos por bookstore.events (topic). */
 @Injectable()
 export class RabbitSagaMessenger implements SagaMessenger {
-  constructor(private readonly publisher: EventPublisher) {}
+  private readonly paymentTimeoutMs: number;
+
+  constructor(
+    private readonly publisher: EventPublisher,
+    config: ConfigService,
+  ) {
+    this.paymentTimeoutMs =
+      config.getOrThrow<number>('ORDERS_PAYMENT_TIMEOUT_SECONDS') * 1000;
+  }
+
+  async schedulePaymentDeadline(
+    orderId: string,
+    trace: MessageTrace,
+  ): Promise<void> {
+    await this.publisher.publishDelayed(
+      PAYMENT_DEADLINE_TIMERS_QUEUE,
+      { orderId },
+      this.paymentTimeoutMs,
+      { schemaVersion: PAYMENT_DEADLINE_SCHEMA_VERSION, ...trace },
+    );
+  }
 
   async command(
     routingKey: string,

@@ -1,97 +1,216 @@
 import { randomUUID } from 'node:crypto';
-import type { MessageTrace } from '@bookstore/contracts';
+import type {
+  CheckoutConfig,
+  MessageTrace,
+  PaymentProviderName,
+} from '@bookstore/contracts';
 import {
   GatewayUnavailableError,
-  type ChargeAttempt,
-  type GatewayResult,
-  type GatewayResultOutcome,
+  type ChargeLookup,
+  type ChargeRequest,
+  type ChargeResult,
+  type PaymentProvider,
+  type PaymentProviderRegistry,
+  type RefundLookup,
+  type RefundRequest,
+  type RefundResult,
+  type WebhookVerification,
+} from '../payment-provider.js';
+import {
+  GATEWAY_UNAVAILABLE,
+  type ChargeOutcome,
   type NewPayment,
-  type PaymentGateway,
   type PaymentRecord,
   type PaymentsEventsPublisher,
   type PaymentsRepository,
+  type RefundOutcome,
+  type ResultOutcome,
 } from '../ports.js';
+
+interface Row extends PaymentRecord {
+  updatedAt: Date;
+}
 
 /** Repositorio en memoria con las mismas reglas que el de Postgres, solo para tests. */
 export class InMemoryPayments implements PaymentsRepository {
-  readonly rows = new Map<string, PaymentRecord>();
-  readonly processedEvents = new Set<string>();
+  readonly rows = new Map<string, Row>();
+  readonly inbox = new Set<string>();
+  now = () => new Date();
 
   async findOrCreate(p: NewPayment): Promise<PaymentRecord> {
-    const existing = [...this.rows.values()].find(
-      (r) => r.orderId === p.orderId,
-    );
+    const existing = await this.findByOrder(p.orderId);
     if (existing) return existing;
-    const row: PaymentRecord = {
+    const row: Row = {
       ...p,
       id: randomUUID(),
       status: 'PENDING',
       providerChargeId: null,
       failureCode: null,
+      refundId: null,
+      updatedAt: this.now(),
     };
     this.rows.set(row.id, row);
     return row;
   }
 
-  async markProcessing(id: string, chargeId: string): Promise<void> {
-    const row = this.rows.get(id);
-    if (row?.status === 'PENDING') {
-      this.rows.set(id, {
-        ...row,
-        status: 'PROCESSING',
-        providerChargeId: chargeId,
-      });
-    }
+  async findByOrder(orderId: string): Promise<PaymentRecord | null> {
+    return [...this.rows.values()].find((r) => r.orderId === orderId) ?? null;
+  }
+
+  async markProcessing(id: string, chargeId: string | null): Promise<void> {
+    this.update(id, ['PENDING'], {
+      status: 'PROCESSING',
+      providerChargeId: chargeId,
+    });
   }
 
   async markFailed(
     id: string,
     failureCode: string,
   ): Promise<PaymentRecord | null> {
-    const row = this.rows.get(id);
-    if (row?.status !== 'PENDING') return null;
-    const next: PaymentRecord = { ...row, status: 'FAILED', failureCode };
-    this.rows.set(id, next);
-    return next;
+    return this.update(id, ['PENDING'], { status: 'FAILED', failureCode });
   }
 
-  async applyGatewayResult(r: GatewayResult): Promise<GatewayResultOutcome> {
-    if (this.processedEvents.has(r.eventId)) return { kind: 'duplicate' };
-    this.processedEvents.add(r.eventId);
-    const row = this.rows.get(r.paymentId);
+  async applyChargeOutcome(o: ChargeOutcome): Promise<ResultOutcome> {
+    if (!this.claim(o.eventId)) return { kind: 'duplicate' };
+    const row = this.rows.get(o.paymentId);
     if (!row) return { kind: 'unknown' };
-    if (row.amountCents !== r.amountCents) return { kind: 'amount-mismatch' };
-    if (row.status === 'SUCCEEDED' || row.status === 'FAILED') {
+    if (row.amountCents !== o.amountCents) return { kind: 'amount-mismatch' };
+    const gaveUp =
+      row.status === 'FAILED' &&
+      row.failureCode === GATEWAY_UNAVAILABLE &&
+      o.succeeded;
+    if (!['PENDING', 'PROCESSING'].includes(row.status) && !gaveUp) {
       return { kind: 'already-final' };
     }
-    const payment: PaymentRecord = {
-      ...row,
-      status: r.succeeded ? 'SUCCEEDED' : 'FAILED',
-      providerChargeId: r.chargeId,
-      failureCode: r.failureCode,
-    };
-    this.rows.set(row.id, payment);
+    const payment = this.set(row, {
+      status: o.succeeded ? 'SUCCEEDED' : 'FAILED',
+      providerChargeId: o.chargeId,
+      failureCode: o.succeeded ? null : o.failureCode,
+    });
     return { kind: 'applied', payment };
+  }
+
+  async claimRefund(id: string): Promise<PaymentRecord | null> {
+    return this.update(id, ['SUCCEEDED'], { status: 'REFUND_PENDING' });
+  }
+
+  async releaseRefundClaim(id: string): Promise<void> {
+    this.update(id, ['REFUND_PENDING'], { status: 'SUCCEEDED' });
+  }
+
+  async setRefundId(id: string, refundId: string): Promise<void> {
+    this.update(id, ['REFUND_PENDING'], { refundId });
+  }
+
+  async applyRefundOutcome(o: RefundOutcome): Promise<ResultOutcome> {
+    if (!this.claim(o.eventId)) return { kind: 'duplicate' };
+    const row = this.rows.get(o.paymentId);
+    if (!row) return { kind: 'unknown' };
+    if (row.status !== 'REFUND_PENDING') return { kind: 'already-final' };
+    const payment = this.set(row, {
+      status: o.succeeded ? 'REFUNDED' : 'REFUND_FAILED',
+      failureCode: o.succeeded ? row.failureCode : o.reason,
+    });
+    return { kind: 'applied', payment };
+  }
+
+  async findStale(olderThan: Date): Promise<PaymentRecord[]> {
+    return [...this.rows.values()].filter(
+      (r) =>
+        ['PROCESSING', 'REFUND_PENDING'].includes(r.status) &&
+        r.updatedAt < olderThan,
+    );
+  }
+
+  async purgeInbox(): Promise<number> {
+    const n = this.inbox.size;
+    this.inbox.clear();
+    return n;
+  }
+
+  private claim(eventId: string): boolean {
+    if (this.inbox.has(eventId)) return false;
+    this.inbox.add(eventId);
+    return true;
+  }
+
+  private update(
+    id: string,
+    from: string[],
+    changes: Partial<PaymentRecord>,
+  ): PaymentRecord | null {
+    const row = this.rows.get(id);
+    if (!row || !from.includes(row.status)) return null;
+    return this.set(row, changes);
+  }
+
+  private set(row: Row, changes: Partial<PaymentRecord>): PaymentRecord {
+    const next: Row = { ...row, ...changes, updatedAt: this.now() };
+    this.rows.set(row.id, next);
+    return next;
   }
 }
 
-/** Pasarela programable: responde lo que el test indique. */
-export class FakeGateway implements PaymentGateway {
-  next: ChargeAttempt | 'unavailable' = {
-    kind: 'accepted',
-    chargeId: 'ch_test',
-  };
-  readonly requests: { paymentId: string; token: string }[] = [];
+type Programmed<T> = T | 'unavailable';
 
-  async createCharge(request: {
-    paymentId: string;
-    token: string;
-  }): Promise<ChargeAttempt> {
-    this.requests.push({ paymentId: request.paymentId, token: request.token });
-    if (this.next === 'unavailable') {
-      throw new GatewayUnavailableError('timeout');
-    }
-    return this.next;
+/** Pasarela programable: responde lo que el test indique y recuerda lo que le pidieron. */
+export class FakeProvider implements PaymentProvider {
+  nextCharge: Programmed<ChargeResult> = { kind: 'pending', chargeId: 'ch_1' };
+  nextRefund: Programmed<RefundResult> = { kind: 'pending', refundId: 're_1' };
+  chargeLookup: ChargeLookup = { status: 'pending' };
+  refundLookup: RefundLookup = { status: 'pending' };
+  readonly charges: ChargeRequest[] = [];
+  readonly refunds: RefundRequest[] = [];
+
+  constructor(readonly name: PaymentProviderName = 'simulator') {}
+
+  async createCharge(request: ChargeRequest): Promise<ChargeResult> {
+    this.charges.push(request);
+    return this.answer(this.nextCharge);
+  }
+
+  async getCharge(): Promise<ChargeLookup> {
+    return this.chargeLookup;
+  }
+
+  async refund(request: RefundRequest): Promise<RefundResult> {
+    this.refunds.push(request);
+    return this.answer(this.nextRefund);
+  }
+
+  async getRefund(): Promise<RefundLookup> {
+    return this.refundLookup;
+  }
+
+  parseWebhook(): WebhookVerification {
+    return { kind: 'valid', notifications: [] };
+  }
+
+  async checkoutConfig(): Promise<CheckoutConfig> {
+    return {
+      provider: this.name,
+      publicKey: null,
+      tokenizationUrl: null,
+      currency: 'COP',
+      acceptance: null,
+    };
+  }
+
+  private answer<T>(value: Programmed<T>): T {
+    if (value === 'unavailable') throw new GatewayUnavailableError('timeout');
+    return value;
+  }
+}
+
+export class FakeRegistry implements PaymentProviderRegistry {
+  constructor(
+    readonly active: PaymentProvider,
+    private readonly others: PaymentProvider[] = [],
+  ) {}
+
+  get(name: PaymentProviderName): PaymentProvider | null {
+    return [this.active, ...this.others].find((p) => p.name === name) ?? null;
   }
 }
 

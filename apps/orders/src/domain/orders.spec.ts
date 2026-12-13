@@ -8,6 +8,12 @@ const customer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
 const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
 const admin: Actor = { id: randomUUID(), role: 'ADMIN' };
 const TOKEN = 'tok_abcdefghijklmnop1234';
+const EMAIL = 'lectora@libros.co';
+const checkoutBy = (actor: Actor) => ({
+  actor,
+  customerEmail: EMAIL,
+  payment: { token: TOKEN },
+});
 
 const meta = (messageId: string): MessageMetadata => ({
   messageId,
@@ -44,10 +50,7 @@ async function placeOrder(s: Setup): Promise<Order> {
     bookId: s.bookId,
     quantity: 2,
   });
-  const result = await s.orders.checkout(
-    { actor: customer, paymentToken: TOKEN },
-    'pedido-1',
-  );
+  const result = await s.orders.checkout(checkoutBy(customer), 'pedido-1');
   if (!result.ok) throw new Error(result.error.message);
   s.messenger.sent.length = 0;
   return result.data;
@@ -96,10 +99,7 @@ describe('checkout', () => {
       bookId: s.bookId,
       quantity: 2,
     });
-    const result = await s.orders.checkout(
-      { actor: customer, paymentToken: TOKEN },
-      'pedido-1',
-    );
+    const result = await s.orders.checkout(checkoutBy(customer), 'pedido-1');
 
     expect(result).toMatchObject({
       ok: true,
@@ -114,6 +114,11 @@ describe('checkout', () => {
           items: [{ bookId: s.bookId, quantity: 2 }],
         }),
         trace: { correlationId: 'pedido-1' },
+      }),
+      expect.objectContaining({
+        kind: 'timer',
+        routingKey: 'payment-deadline',
+        payload: { orderId: result.ok ? result.data.id : '' },
       }),
       expect.objectContaining({ kind: 'event', routingKey: 'order.placed' }),
     ]);
@@ -137,10 +142,7 @@ describe('checkout', () => {
 
   it('con el carrito vacío responde CONFLICT y no envía nada', async () => {
     const s = await setup();
-    const result = await s.orders.checkout({
-      actor: customer,
-      paymentToken: TOKEN,
-    });
+    const result = await s.orders.checkout(checkoutBy(customer));
     expect(result).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
     expect(s.messenger.sent).toHaveLength(0);
   });
@@ -177,7 +179,8 @@ describe('saga de checkout', () => {
       payload: {
         orderId: order.id,
         amountCents: 9_000_000,
-        paymentToken: TOKEN,
+        customerEmail: EMAIL,
+        paymentMethod: { token: TOKEN },
       },
       // El correlationId del pedido sigue viajando, aunque el evento traiga otro.
       trace: { correlationId: 'pedido-1', causationId: 'm1' },
@@ -205,7 +208,7 @@ describe('saga de checkout', () => {
       'inventory.commit',
       'order.confirmed',
     ]);
-    expect(s.repo.orders.get(order.id)?.paymentToken).toBeNull();
+    expect(s.repo.orders.get(order.id)?.paymentMethod).toBeNull();
   });
 
   it('sin stock: REJECTED y order.rejected, sin cobrar', async () => {
@@ -272,7 +275,7 @@ describe('saga de checkout', () => {
     expect(s.messenger.keys()).toEqual(['payment.charge']);
   });
 
-  it('un resultado de pago para un pedido ya cerrado se ignora', async () => {
+  it('un cobro aprobado para un pedido ya cerrado no lo reabre: se devuelve', async () => {
     const s = await setup();
     const order = await placeOrder(s);
     s.repo.force(order.id, 'REJECTED');
@@ -285,8 +288,9 @@ describe('saga de checkout', () => {
       },
       meta('m1'),
     );
-    expect(outcome).toBe('ignored');
-    expect(s.messenger.sent).toHaveLength(0);
+    expect(outcome).toBe('late-payment-refunded');
+    expect(await statusOf(s, order.id)).toBe('REJECTED');
+    expect(s.messenger.keys()).toEqual(['payment.refund']);
   });
 
   it('evento de un pedido desconocido → not-found', async () => {
@@ -297,5 +301,220 @@ describe('saga de checkout', () => {
         meta('m1'),
       ),
     ).toBe('not-found');
+  });
+});
+
+async function reserveAndCharge(s: Setup, order: Order) {
+  await s.saga.onStockReserved(
+    { orderId: order.id, expiresAt: '2026-06-01T10:15:00.000Z' },
+    meta('reserved'),
+  );
+}
+
+async function pay(s: Setup, order: Order) {
+  await reserveAndCharge(s, order);
+  await s.saga.onPaymentSucceeded(
+    {
+      paymentId: randomUUID(),
+      orderId: order.id,
+      amountCents: 9_000_000,
+      currency: 'COP',
+    },
+    meta('paid'),
+  );
+  s.messenger.sent.length = 0;
+}
+
+describe('cobro con el medio de pago del cliente', () => {
+  it('el comando de cobro lleva el email y el medio de pago (con aceptaciones de Wompi)', async () => {
+    const s = await setup();
+    await s.orders.setCartItem({
+      actor: customer,
+      bookId: s.bookId,
+      quantity: 1,
+    });
+    const payment = {
+      token: 'tok_test_1_abcdef',
+      acceptanceToken: 'a'.repeat(40),
+      personalDataAuthToken: 'p'.repeat(40),
+    };
+    const placed = await s.orders.checkout({
+      actor: customer,
+      customerEmail: EMAIL,
+      payment,
+    });
+    if (!placed.ok) throw new Error('checkout');
+    s.messenger.sent.length = 0;
+    await reserveAndCharge(s, placed.data);
+    expect(s.messenger.sent[0]).toMatchObject({
+      routingKey: 'payment.charge',
+      payload: { customerEmail: EMAIL, paymentMethod: payment },
+    });
+  });
+});
+
+describe('plazo de pago', () => {
+  it('vence sin pago: EXPIRED, se libera el stock y se anuncia order.expired', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await reserveAndCharge(s, order);
+    s.messenger.sent.length = 0;
+    expect(
+      await s.saga.onPaymentDeadline({ orderId: order.id }, meta('deadline')),
+    ).toBe('expired');
+    expect(await statusOf(s, order.id)).toBe('EXPIRED');
+    expect(s.messenger.keys()).toEqual(['inventory.release', 'order.expired']);
+    expect(s.repo.orders.get(order.id)?.paymentMethod).toBeNull();
+  });
+
+  it('si ya se pagó, el plazo no hace nada', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await pay(s, order);
+    expect(
+      await s.saga.onPaymentDeadline({ orderId: order.id }, meta('deadline')),
+    ).toBe('already-settled');
+    expect(await statusOf(s, order.id)).toBe('CONFIRMED');
+    expect(s.messenger.sent).toHaveLength(0);
+  });
+
+  it('un pago aprobado que llega tarde se devuelve (payment.refund)', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await reserveAndCharge(s, order);
+    await s.saga.onPaymentDeadline({ orderId: order.id }, meta('deadline'));
+    s.messenger.sent.length = 0;
+    const outcome = await s.saga.onPaymentSucceeded(
+      {
+        paymentId: randomUUID(),
+        orderId: order.id,
+        amountCents: 9_000_000,
+        currency: 'COP',
+      },
+      meta('late'),
+    );
+    expect(outcome).toBe('late-payment-refunded');
+    expect(s.messenger.sent).toEqual([
+      expect.objectContaining({
+        routingKey: 'payment.refund',
+        payload: expect.objectContaining({ orderId: order.id }),
+      }),
+    ]);
+    expect(await statusOf(s, order.id)).toBe('EXPIRED');
+  });
+
+  it('una reserva que llega después de vencer se libera', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await s.saga.onPaymentDeadline({ orderId: order.id }, meta('deadline'));
+    s.messenger.sent.length = 0;
+    expect(
+      await s.saga.onStockReserved(
+        { orderId: order.id, expiresAt: '2026-06-01T10:15:00.000Z' },
+        meta('late'),
+      ),
+    ).toBe('late-reservation-released');
+    expect(s.messenger.keys()).toEqual(['inventory.release']);
+  });
+});
+
+describe('cancelar pedido', () => {
+  it('sin pagar: CANCELLED, se libera la reserva y se anuncia', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await reserveAndCharge(s, order);
+    s.messenger.sent.length = 0;
+    const result = await s.orders.cancelOrder({
+      actor: customer,
+      orderId: order.id,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      data: { status: 'CANCELLED', failureReason: 'Cancelado por el cliente' },
+    });
+    expect(s.messenger.keys()).toEqual([
+      'inventory.release',
+      'order.cancelled',
+    ]);
+  });
+
+  it('ya pagado: CANCELLED, devolución del dinero y las unidades vuelven a bodega', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await pay(s, order);
+    await s.orders.cancelOrder({ actor: customer, orderId: order.id });
+    expect(await statusOf(s, order.id)).toBe('CANCELLED');
+    expect(s.messenger.keys()).toEqual([
+      'payment.refund',
+      'inventory.restock',
+      'order.cancelled',
+    ]);
+  });
+
+  it('un pedido ajeno no se puede cancelar (y no se revela que existe); el admin sí puede', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    expect(
+      await s.orders.cancelOrder({ actor: otherCustomer, orderId: order.id }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'NOT_FOUND' },
+    });
+    expect(
+      await s.orders.cancelOrder({ actor: admin, orderId: order.id }),
+    ).toMatchObject({
+      ok: true,
+      data: { failureReason: 'Cancelado por un administrador' },
+    });
+  });
+
+  it('cancelar dos veces responde igual y no repite los comandos', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    await s.orders.cancelOrder({ actor: customer, orderId: order.id });
+    s.messenger.sent.length = 0;
+    expect(
+      await s.orders.cancelOrder({ actor: customer, orderId: order.id }),
+    ).toMatchObject({ ok: true, data: { status: 'CANCELLED' } });
+    expect(s.messenger.sent).toHaveLength(0);
+  });
+
+  it('un pedido cerrado de otra forma (rechazado) no se puede cancelar', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    s.repo.force(order.id, 'REJECTED');
+    expect(
+      await s.orders.cancelOrder({ actor: customer, orderId: order.id }),
+    ).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+  });
+});
+
+describe('devoluciones', () => {
+  it('payment.refunded y payment.refund-failed quedan en el historial una sola vez', async () => {
+    const s = await setup();
+    const order = await placeOrder(s);
+    const refunded = {
+      paymentId: randomUUID(),
+      orderId: order.id,
+      amountCents: 9_000_000,
+    };
+    expect(await s.saga.onPaymentRefunded(refunded, meta('r1'))).toBe('noted');
+    expect(await s.saga.onPaymentRefunded(refunded, meta('r1'))).toBe(
+      'duplicate',
+    );
+    await s.saga.onPaymentRefundFailed(
+      {
+        paymentId: refunded.paymentId,
+        orderId: order.id,
+        reason: 'void_rejected',
+      },
+      meta('r2'),
+    );
+    const notes = (await s.repo.getOrder(order.id))?.history.map((h) => h.note);
+    expect(notes).toEqual([
+      'Pedido creado',
+      'Dinero devuelto al cliente',
+      'La devolución falló (void_rejected): requiere revisión manual',
+    ]);
   });
 });

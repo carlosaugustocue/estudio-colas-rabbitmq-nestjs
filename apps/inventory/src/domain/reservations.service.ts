@@ -4,6 +4,7 @@ import {
   type CommitStockCommand,
   type MessageMetadata,
   type ReleaseStockCommand,
+  type RestockCommand,
   type ReserveStockCommand,
   type StockOrderRefPayload,
   type StockReservationFailedPayload,
@@ -93,6 +94,19 @@ export class ReservationsService {
       this.inbox(meta),
     );
     await this.announce(outcome, RESERVATION_EVENTS.RELEASED, command, meta);
+    return outcome;
+  }
+
+  async restock(
+    command: RestockCommand,
+    meta: MessageMetadata,
+  ): Promise<ReservationOutcome> {
+    const outcome = await this.repository.restock(
+      command.orderId,
+      this.inbox(meta),
+      meta.correlationId,
+    );
+    await this.announce(outcome, RESERVATION_EVENTS.RESTOCKED, command, meta);
     return outcome;
   }
 

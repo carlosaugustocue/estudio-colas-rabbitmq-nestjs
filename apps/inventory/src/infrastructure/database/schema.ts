@@ -121,6 +121,8 @@ export const RESERVATION_STATUSES = [
   'RESERVED',
   'COMMITTED',
   'RELEASED',
+  /** Vendida y luego devuelta (pedido pagado que se canceló). */
+  'RETURNED',
 ] as const;
 export const reservationStatusEnum = pgEnum(
   'reservation_status',
@@ -161,3 +163,5 @@ export const reservationItems = pgTable(
     check('reservation_items_quantity_positive', sql`${t.quantity} > 0`),
   ],
 );
+
+export { locks } from '@bookstore/common/database/locks.table.js';

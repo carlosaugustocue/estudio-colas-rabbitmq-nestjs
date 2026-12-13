@@ -57,8 +57,12 @@ mensajes (eventos y comandos) o por RPC cuando necesitan una respuesta inmediata
 | `4242 4242 4242 4242` | Aprobada |
 | `4000 0000 0000 0002` | Rechazada (fondos insuficientes) |
 | `4000 0000 0000 9995` | Timeout (no responde en 30 s) |
-| `4000 0000 0000 0119` | Error 500 intermitente (prueba circuit breaker) |
+| `4000 0000 0000 0119` | Error 500 las 2 primeras veces y luego aprobada (prueba reintentos con espera) |
 | `4000 0000 0000 3220` | Aprobada, pero envía el webhook **dos veces** (prueba idempotencia) |
+| `4000 0000 0000 0077` | Aprobada, pero el webhook **se pierde** (prueba conciliación) |
+| `4000 0000 0000 5126` | Aprobada, pero la **devolución** falla (prueba revisión manual) |
+
+Con Wompi o Stripe en modo sandbox se usan sus propias tarjetas de prueba (ver la documentación de cada uno).
 
 ---
 
@@ -112,20 +116,27 @@ Cliente        orders            promotions     inventory        payments      g
 |---|---|
 | Sin stock | `stock.failed` → pedido `REJECTED` → push "sin stock" |
 | Pago rechazado | `payment.failed` → libera reserva → pedido `PAYMENT_FAILED` → push "intenta con otra tarjeta" (puede reintentar mientras la reserva siga viva) |
-| Pasarela no responde | Reintentos con backoff → circuit breaker se abre → pedido queda `PAYMENT_PENDING` → job de conciliación consulta el estado más tarde |
+| Pasarela no responde | Reintentos con espera (1 s, 5 s, 30 s) y circuit breaker → si se agotan, `payment.failed (gateway_unavailable)`; si vence antes el plazo, el pedido pasa a `EXPIRED` |
+| Webhook perdido | El job de conciliación pregunta a la pasarela por los pagos que llevan rato esperando |
+| Pago aprobado tarde (pedido ya cerrado) | orders lo detecta y envía `payment.refund`: el dinero se devuelve solo |
 | Webhook duplicado | Inbox detecta el `eventId` repetido → se ignora, **no se cobra dos veces** |
 | Cliente no paga en 15 min | Mensaje retrasado expira la reserva → stock vuelve → pedido `EXPIRED` |
-| Un consumidor falla siempre | Tras 3 reintentos → DLQ → alerta + endpoint admin para reprocesar |
-| Cancelación tras pagar | `order.cancelled` → `payment.refund` → `inventory.restock` → push |
+| Un consumidor falla siempre | Tras 3 reintentos con espera → DLQ → el admin la ve en `GET /api/admin/dead-letters` y la reenvía |
+| Cancelación tras pagar | `payment.refund` + `inventory.restock` → `order.cancelled`; si la devolución falla, queda anotada en el historial para revisión manual |
 
 ### Estados del pedido
 
 ```
-PENDING → STOCK_RESERVED → PAYMENT_PENDING → CONFIRMED → SHIPPED → DELIVERED
+PENDING → STOCK_RESERVED → PAYMENT_PENDING → CONFIRMED → (SHIPPED → DELIVERED, fase 8)
    │            │                 │              │
    ▼            ▼                 ▼              ▼
-REJECTED     EXPIRED        PAYMENT_FAILED   CANCELLED → REFUNDED
+REJECTED   EXPIRED / CANCELLED  PAYMENT_FAILED  CANCELLED (con devolución)
+           (sin pagar)          EXPIRED / CANCELLED
 ```
+
+La devolución del dinero no es un estado del pedido: queda en el historial
+("Dinero devuelto al cliente" o "La devolución falló…") y en el pago
+(`REFUNDED` / `REFUND_FAILED`).
 
 ---
 
@@ -215,7 +226,7 @@ estudio-colas-rabbitmq-nestjs/
 | **1. Identidad** | auth + api-gateway con JWT y roles | `scripts/smoke-auth.sh`: registro, login, roles, rotación de tokens, rate limit |
 | **2. Catálogo e inventario** | CRUD de libros, stock por bodega, kardex, eventos `book.*` y `stock.low` | `scripts/smoke-catalog.sh`: evento → inventario, concurrencia, duplicados, desorden, DLQ |
 | **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | `scripts/smoke-checkout.sh`: compra aprobada, pago rechazado con compensación, sin stock, webhook duplicado |
-| **4. Fallos de pago** | Reintentos, DLQ, circuit breaker, idempotencia, expiración, reembolsos | Probar cada tarjeta de fallo y ver las colas |
+| **4. Fallos de pago** | Pasarelas reales (Wompi, Stripe) con Strategy/Adapter, reintentos con espera, circuit breaker, conciliación, expiración, cancelación y reembolsos, DLQ administrable | `scripts/smoke-failures.sh`: cada tarjeta de fallo, plazo vencido, cancelación con devolución, DLQ |
 | **5. Promociones** | Cupones y reglas, RPC desde orders | Checkout con descuento |
 | **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
 | **7. Producción** | Outbox completo, tracing, métricas, tests e2e, hardening | Traza de un pedido en Jaeger |
@@ -248,3 +259,48 @@ estudio-colas-rabbitmq-nestjs/
 - **Fan-out del catálogo**: orders guarda su propia copia de los libros desde los mismos eventos `book.*` que usa inventory, en otra cola (`orders.catalog-books`). Basta la versión para ser idempotente.
 - **Carrito en Postgres** en lugar de Redis: sobrevive a reinicios, no necesita otro permiso y el checkout lo copia al pedido en la misma transacción.
 - **Pendiente**: las reservas vencen a los 15 min, pero todavía nadie las libera al vencer (fase 4, con un mensaje retrasado). Un pago aprobado que llega para un pedido ya cerrado solo se registra; el reembolso automático es de la fase 4.
+
+---
+
+## 12. Decisiones de la fase 4
+
+### Pasarelas reales: Strategy + Adapter
+
+- `payments` define su propio contrato, `PaymentProvider` (cobrar, consultar un cobro, devolver, consultar una devolución, leer un webhook, configuración para el navegador). El dominio solo conoce ese contrato.
+- Cada pasarela es un **Adapter** que traduce su API a ese contrato: `SimulatorProvider`, `WompiProvider` y `StripeProvider` (en `apps/payments/src/infrastructure/providers/`).
+- El **Strategy** se elige con `PAYMENT_PROVIDER` (la que se usa en los cobros nuevos). `PAYMENT_PROVIDERS_ENABLED` deja otras activas: cada pago guarda con qué pasarela se hizo, así que sus devoluciones, consultas y webhooks siguen yendo a la misma aunque se cambie la principal.
+- Cada pasarela tiene su ruta de webhooks (`POST /webhooks/simulator|wompi|stripe`) y su forma de firmar: HMAC con marca de tiempo (simulador y Stripe, que admite varias firmas `v1` durante la rotación de la clave) y checksum SHA-256 de las propiedades del evento (Wompi).
+- **Configuración**: si una pasarela está activa, sus llaves son obligatorias o el servicio no arranca. En producción se prohíbe el simulador y cualquier llave o URL de sandbox.
+- **Wompi**: la referencia del cobro es el id del pago (una referencia repetida responde 422 y se trata como "ya en curso"); exige que el cliente acepte los términos (`acceptance_token`), que el gateway le muestra en `GET /api/payments/config`. Como devolución solo se implementa la anulación (void) del cobro; si Wompi no la permite, la devolución queda `REFUND_FAILED` para revisión manual. Wompi no permite buscar por referencia, así que si el cobro se pierde antes de recibir su id, la conciliación no puede preguntar por él. El checksum de ejemplo de su documentación no coincide con su propia cadena: los tests usan el valor calculado.
+- **Stripe**: no abre cuentas de comercio en Colombia sin una empresa en otro país. Se incluye para aprender el patrón; sirve en modo test.
+
+### Reintentos con espera y circuit breaker
+
+- Un error en un consumidor ya no reintenta al instante: el mensaje se copia a `<cola>.retry.1s`, `.5s` o `.30s` (colas sin consumidor con TTL que lo devuelven a la cola original al vencer) y se confirma el original. Tras 3 reintentos va a la DLQ. Un mensaje inválido va directo a la DLQ.
+- Las llamadas HTTP a cada pasarela pasan por `@nestjs/resilience`: timeout de 10 s y un circuit breaker por pasarela (se abre con 50 % de fallos en las últimas 10 llamadas y prueba de nuevo a los 30 s). Mientras está abierto, los cobros ni siquiera salen: esperan en las colas de reintento.
+- En el último intento, si la pasarela sigue caída, el pago se marca `FAILED (gateway_unavailable)` y la saga compensa como con un rechazo.
+
+### Plazos y mensajes retrasados
+
+- Al crear un pedido, orders programa su plazo de pago (`ORDERS_PAYMENT_TIMEOUT_SECONDS`, 15 min por defecto) publicando un mensaje con `expiration` en `orders.payment-deadline-timers`, una cola sin consumidor. Al vencer, RabbitMQ lo pasa a `orders.payment-deadlines` y orders, si el pedido sigue sin pagar, lo marca `EXPIRED` y libera la reserva.
+- No hace falta el plugin de mensajes retrasados: todos los mensajes de esa cola tienen el mismo plazo, así que vencen en orden.
+
+### Conciliación, devoluciones y locks
+
+- **Conciliación** cada 30 s: payments pregunta a la pasarela por los pagos o devoluciones que llevan más de `PAYMENTS_RECONCILE_AFTER_SECONDS` esperando un webhook. Rescata los webhooks perdidos.
+- **Cancelar** (`POST /api/orders/:id/cancel`): sin pagar, libera la reserva; ya pagado, envía `payment.refund` e `inventory.restock` (las unidades vuelven a la misma bodega con un movimiento `RETURN` en el kardex). Cancelar dos veces responde lo mismo y no repite nada.
+- **Pagos y reservas tardíos**: si un cobro aprobado o una reserva llegan para un pedido ya cerrado, orders devuelve el dinero o libera las unidades.
+- **Una sola instancia**: los jobs programados (conciliación y limpieza de la tabla inbox, que ya no crece sin límite) usan `@nestjs/locks` con un lock en Postgres, para que con varias instancias de un servicio solo uno los ejecute a la vez.
+
+### DLQ administrable
+
+- Cada servicio con consumidores atiende el RPC `<servicio>.dead-letters` (solo él puede leer sus colas). El gateway expone `GET /api/admin/dead-letters` (cuántos mensajes hay en cada DLQ de inventory, orders y payments) y `POST /api/admin/dead-letters/:servicio/replay` (devuelve hasta 100 mensajes a su cola original), solo para ADMIN.
+
+### Lo que aprendió la prueba real
+
+- El primer arranque contra Postgres falló: un índice parcial sobre un valor de enum recién añadido no se puede crear en la misma transacción, y el cast `enum::text` no es inmutable. Se cambió por un índice compuesto `(status, updated_at)`. Los tests unitarios no lo habrían detectado.
+
+### Pendiente
+
+- La conciliación no puede rescatar un cobro de Wompi cuyo id nunca se recibió (Wompi no busca por referencia); queda en `PROCESSING` y lo resuelve el webhook o una revisión manual.
+- La devolución parcial no existe: siempre se devuelve el pago completo.

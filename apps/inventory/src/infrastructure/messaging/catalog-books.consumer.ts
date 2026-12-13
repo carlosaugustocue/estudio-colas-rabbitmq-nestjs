@@ -7,7 +7,7 @@ import {
   bookSnapshotEventSchema,
 } from '@bookstore/contracts';
 import {
-  consumeMessage,
+  MessageConsumer,
   quorumQueueWithDeadLetter,
 } from '@bookstore/messaging';
 import {
@@ -26,7 +26,10 @@ export const CATALOG_BOOKS_QUEUE = CATALOG_BOOKS_CONSUMER;
 export class CatalogBooksConsumer {
   private readonly logger = new Logger(CatalogBooksConsumer.name);
 
-  constructor(private readonly inventory: InventoryService) {}
+  constructor(
+    private readonly consumer: MessageConsumer,
+    private readonly inventory: InventoryService,
+  ) {}
 
   @RabbitSubscribe({
     exchange: EXCHANGES.EVENTS,
@@ -35,13 +38,14 @@ export class CatalogBooksConsumer {
     queueOptions: quorumQueueWithDeadLetter(CATALOG_BOOKS_QUEUE),
   })
   handle(payload: unknown, amqpMsg: ConsumeMessage): Promise<Nack | undefined> {
-    return consumeMessage(
-      this.logger,
-      amqpMsg,
-      bookSnapshotEventSchema,
+    return this.consumer.consume({
+      logger: this.logger,
+      queue: CATALOG_BOOKS_QUEUE,
+      message: amqpMsg,
+      schema: bookSnapshotEventSchema,
       payload,
-      (snapshot, meta) =>
+      handler: (snapshot, meta) =>
         this.inventory.onBookSnapshot(snapshot, meta.messageId),
-    );
+    });
   }
 }

@@ -153,7 +153,8 @@ export class DrizzleOrdersRepository implements OrdersRepository {
         customerId: newOrder.customerId,
         totalCents: lines.reduce((sum, l) => sum + l.lineTotalCents, 0),
         currency: STORE_CURRENCY,
-        paymentToken: newOrder.paymentToken,
+        customerEmail: newOrder.customerEmail,
+        paymentMethod: newOrder.paymentMethod,
         correlationId: newOrder.correlationId,
       });
       await tx.insert(orderLines).values(
@@ -222,7 +223,7 @@ export class DrizzleOrdersRepository implements OrdersRepository {
         .set({
           status: r.to,
           failureReason: r.failureReason ?? current.failureReason,
-          paymentToken: r.clearPaymentToken ? null : current.paymentToken,
+          paymentMethod: r.clearPaymentMethod ? null : current.paymentMethod,
           updatedAt: new Date(),
         })
         .where(eq(orders.id, r.orderId))
@@ -231,6 +232,31 @@ export class DrizzleOrdersRepository implements OrdersRepository {
         .insert(orderHistory)
         .values({ orderId: r.orderId, status: r.to, note: r.note });
       return { kind: 'applied', order: await this.sagaOrder(tx, updated) };
+    });
+  }
+
+  async addNote(
+    orderId: string,
+    note: string,
+    messageId: string,
+  ): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ status: orders.status })
+        .from(orders)
+        .where(eq(orders.id, orderId));
+      if (!current) return false;
+      const inserted = await tx
+        .insert(orderHistory)
+        .values({
+          orderId,
+          status: current.status,
+          note,
+          sourceMessageId: messageId,
+        })
+        .onConflictDoNothing()
+        .returning({ id: orderHistory.id });
+      return inserted.length > 0;
     });
   }
 
@@ -246,7 +272,8 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       status: row.status,
       totalCents: row.totalCents,
       currency: row.currency,
-      paymentToken: row.paymentToken,
+      customerEmail: row.customerEmail,
+      paymentMethod: row.paymentMethod,
       correlationId: row.correlationId,
       items,
     };

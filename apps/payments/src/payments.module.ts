@@ -1,25 +1,34 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { LocksModule } from '@nestjs/locks';
+import { ResilienceModule } from '@nestjs/resilience';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TerminusModule } from '@nestjs/terminus';
 import {
+  PostgresLockStore,
   PostgresModule,
   ServiceHealthController,
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { MessagingModule } from '@bookstore/messaging';
+import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
 import { paymentsEnvSchema } from './config/payments.env.js';
 import { PaymentsService } from './domain/payments.service.js';
 import { PAYMENTS_PORTS } from './domain/ports.js';
+import { ReconciliationService } from './domain/reconciliation.service.js';
 import { DrizzlePaymentsRepository } from './infrastructure/database/drizzle-payments.repository.js';
 import * as schema from './infrastructure/database/schema.js';
-import { HttpPaymentGateway } from './infrastructure/gateway/http-payment-gateway.js';
-import { GatewayWebhooksController } from './infrastructure/http/gateway-webhooks.controller.js';
+import { PaymentWebhooksController } from './infrastructure/http/payment-webhooks.controller.js';
+import { PaymentsJobs } from './infrastructure/jobs/payments-jobs.js';
 import {
   PAYMENT_COMMANDS_QUEUE,
   PaymentCommandsConsumer,
 } from './infrastructure/messaging/payment-commands.consumer.js';
+import { PaymentsRpcHandlers } from './infrastructure/messaging/payments-rpc.handlers.js';
 import { RabbitPaymentsEventsPublisher } from './infrastructure/messaging/rabbit-payments-events.publisher.js';
+import { ConfiguredProviderRegistry } from './infrastructure/providers/provider-registry.js';
+
+const CONSUMER_QUEUES = [PAYMENT_COMMANDS_QUEUE];
 
 @Module({
   imports: [
@@ -31,17 +40,28 @@ import { RabbitPaymentsEventsPublisher } from './infrastructure/messaging/rabbit
     createLoggerModule('payments'),
     MessagingModule.forService({
       service: 'payments',
-      deadLetterQueues: [PAYMENT_COMMANDS_QUEUE],
+      consumerQueues: CONSUMER_QUEUES,
+    }),
+    DeadLettersModule.forService({
+      service: 'payments',
+      queues: CONSUMER_QUEUES,
     }),
     PostgresModule.forService({ service: 'payments', schema }),
+    ResilienceModule.forRoot({}),
+    ScheduleModule.forRoot(),
+    LocksModule.forRoot({ ttl: '60s' }),
     TerminusModule,
   ],
-  controllers: [ServiceHealthController, GatewayWebhooksController],
+  controllers: [ServiceHealthController, PaymentWebhooksController],
   providers: [
     PaymentsService,
+    ReconciliationService,
     PaymentCommandsConsumer,
+    PaymentsRpcHandlers,
+    PaymentsJobs,
+    PostgresLockStore,
     { provide: PAYMENTS_PORTS.REPOSITORY, useClass: DrizzlePaymentsRepository },
-    { provide: PAYMENTS_PORTS.GATEWAY, useClass: HttpPaymentGateway },
+    { provide: PAYMENTS_PORTS.PROVIDERS, useClass: ConfiguredProviderRegistry },
     { provide: PAYMENTS_PORTS.EVENTS, useClass: RabbitPaymentsEventsPublisher },
   ],
 })

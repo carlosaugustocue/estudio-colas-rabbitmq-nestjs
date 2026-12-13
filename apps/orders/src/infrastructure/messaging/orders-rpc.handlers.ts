@@ -3,6 +3,7 @@ import { RabbitRPC } from '@golevelup/nestjs-rabbitmq';
 import type { ConsumeMessage } from 'amqplib';
 import {
   ORDERS_RPC,
+  cancelOrderRequestSchema,
   checkoutRequestSchema,
   clearCartRequestSchema,
   getCartRequestSchema,
@@ -92,6 +93,20 @@ export class OrdersRpcHandlers {
       listOrdersRequestSchema,
       payload,
       (req) => this.orders.listOrders(req),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(ORDERS_RPC.CANCEL_ORDER))
+  cancelOrder(
+    payload: unknown,
+    msg: ConsumeMessage,
+  ): Promise<RpcResult<Order>> {
+    return handleRpc(
+      this.logger,
+      ORDERS_RPC.CANCEL_ORDER,
+      cancelOrderRequestSchema,
+      payload,
+      (req) => this.orders.cancelOrder(req, correlationIdOf(msg)),
     );
   }
 }

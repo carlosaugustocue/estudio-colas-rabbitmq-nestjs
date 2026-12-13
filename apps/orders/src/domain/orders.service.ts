@@ -3,9 +3,11 @@ import {
   INVENTORY_COMMANDS,
   MAX_CART_LINES,
   ORDER_EVENTS,
+  PAYMENT_COMMANDS,
   rpcFail,
   rpcOk,
   type Actor,
+  type CancelOrderRequest,
   type Cart,
   type CartLine,
   type CheckoutRequest,
@@ -15,11 +17,13 @@ import {
   type OrderEventPayload,
   type OrderSummary,
   type Page,
+  type RefundPaymentCommand,
   type ReserveStockCommand,
   type RpcResult,
   type SetCartItemRequest,
 } from '@bookstore/contracts';
 import {
+  OPEN_UNPAID,
   ORDERS_PORTS,
   STORE_CURRENCY,
   type OrdersRepository,
@@ -99,7 +103,8 @@ export class OrdersService {
   ): Promise<RpcResult<Order>> {
     const outcome = await this.orders.createOrderFromCart({
       customerId: req.actor.id,
-      paymentToken: req.paymentToken,
+      customerEmail: req.customerEmail,
+      paymentMethod: req.payment,
       correlationId: correlationId ?? null,
     });
     if (outcome.kind === 'empty-cart') {
@@ -122,6 +127,8 @@ export class OrdersService {
       })),
     };
     await this.messenger.command(INVENTORY_COMMANDS.RESERVE, reserve, trace);
+    // Si no se paga a tiempo, el plazo vence y libera el stock apartado.
+    await this.messenger.schedulePaymentDeadline(order.id, trace);
     await this.messenger.event(
       ORDER_EVENTS.PLACED,
       orderEvent(order, null),
@@ -149,5 +156,71 @@ export class OrdersService {
         pageSize: req.pageSize,
       }),
     );
+  }
+
+  /**
+   * Cancelación por el cliente (o un admin):
+   * - sin cobrar todavía → CANCELLED y se libera la reserva. Si el cobro
+   *   estaba en vuelo y luego se aprueba, la saga lo devuelve.
+   * - ya pagado → CANCELLED, se devuelve el dinero y vuelven las unidades a bodega.
+   */
+  async cancelOrder(
+    req: CancelOrderRequest,
+    correlationId?: string,
+  ): Promise<RpcResult<Order>> {
+    const existing = await this.orders.getOrder(req.orderId);
+    if (!existing || !canSee(req.actor, existing)) {
+      return rpcFail('NOT_FOUND', 'Pedido no encontrado');
+    }
+    if (existing.status === 'CANCELLED') {
+      // Cancelar es idempotente: la segunda vez no se repite nada.
+      return rpcOk(existing);
+    }
+    const wasPaid = existing.status === 'CONFIRMED';
+    const reason =
+      req.actor.role === 'ADMIN' && existing.customerId !== req.actor.id
+        ? 'Cancelado por un administrador'
+        : 'Cancelado por el cliente';
+    const cancelled = await this.orders.transition({
+      orderId: req.orderId,
+      from: wasPaid ? ['CONFIRMED'] : OPEN_UNPAID,
+      to: 'CANCELLED',
+      note: reason,
+      failureReason: reason,
+      clearPaymentMethod: true,
+    });
+    if (cancelled.kind === 'not-found') {
+      return rpcFail('NOT_FOUND', 'Pedido no encontrado');
+    }
+    if (cancelled.kind === 'ignored') {
+      return rpcFail(
+        'CONFLICT',
+        `Un pedido en estado ${cancelled.current} no se puede cancelar`,
+      );
+    }
+
+    const trace = { correlationId };
+    if (wasPaid) {
+      const refund: RefundPaymentCommand = { orderId: req.orderId, reason };
+      await this.messenger.command(PAYMENT_COMMANDS.REFUND, refund, trace);
+      await this.messenger.command(
+        INVENTORY_COMMANDS.RESTOCK,
+        { orderId: req.orderId, reason },
+        trace,
+      );
+    } else {
+      await this.messenger.command(
+        INVENTORY_COMMANDS.RELEASE,
+        { orderId: req.orderId, reason },
+        trace,
+      );
+    }
+    await this.messenger.event(
+      ORDER_EVENTS.CANCELLED,
+      orderEvent(cancelled.order, reason),
+      trace,
+    );
+    const order = await this.orders.getOrder(req.orderId);
+    return order ? rpcOk(order) : rpcFail('NOT_FOUND', 'Pedido no encontrado');
   }
 }

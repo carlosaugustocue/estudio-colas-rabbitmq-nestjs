@@ -65,7 +65,7 @@ export type ReserveOutcome =
  * - done: se aplicó.
  * - duplicate: el mensaje o la operación ya se habían aplicado.
  * - not-found: no hay reserva para ese pedido.
- * - not-reserved: la reserva ya no está activa (ej. se liberó y luego llega un commit).
+ * - not-reserved: la reserva no está en el estado de partida (ej. se liberó y luego llega un commit).
  */
 export type ReservationOutcome =
   'done' | 'duplicate' | 'not-found' | 'not-reserved';
@@ -106,6 +106,12 @@ export interface ReservationsRepository {
   ): Promise<ReservationOutcome>;
   /** Compensación: devuelve las unidades apartadas. */
   release(orderId: string, inbox: InboxEntry): Promise<ReservationOutcome>;
+  /** Pedido vendido y cancelado: las unidades vuelven a bodega y queda un RETURN en el kardex. */
+  restock(
+    orderId: string,
+    inbox: InboxEntry,
+    correlationId: string | null,
+  ): Promise<ReservationOutcome>;
 }
 
 export interface InventoryEventsPublisher {

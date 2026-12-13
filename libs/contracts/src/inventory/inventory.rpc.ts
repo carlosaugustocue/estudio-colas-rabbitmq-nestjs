@@ -20,6 +20,8 @@ export const MOVEMENT_TYPES = [
   'WRITE_OFF',
   'ADJUSTMENT',
   'SALE',
+  /** Unidades vendidas que vuelven a bodega (pedido cancelado). */
+  'RETURN',
 ] as const;
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 

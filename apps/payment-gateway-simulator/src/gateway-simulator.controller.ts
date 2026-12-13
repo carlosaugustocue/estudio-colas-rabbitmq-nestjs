@@ -15,9 +15,12 @@ import type { Response } from 'express';
 import {
   IDEMPOTENCY_KEY_HEADER,
   createChargeSchema,
+  createRefundSchema,
   tokenizeCardSchema,
   type Charge,
   type CreateChargeRequest,
+  type CreateRefundRequest,
+  type Refund,
   type TokenizeCardRequest,
 } from '@bookstore/contracts';
 import {
@@ -51,18 +54,43 @@ export class GatewaySimulatorController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<Charge> {
     this.authorize(authorization);
-    if (!idempotencyKey || !/^[A-Za-z0-9-]{8,100}$/.test(idempotencyKey)) {
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    const { created, charge } = await this.simulator.createCharge(key, request);
+    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
+    return charge;
+  }
+
+  @Post('refunds')
+  createRefund(
+    @Headers('authorization') authorization: string | undefined,
+    @Headers(IDEMPOTENCY_KEY_HEADER) idempotencyKey: string | undefined,
+    @Body({ schema: createRefundSchema }) request: CreateRefundRequest,
+    @Res({ passthrough: true }) res: Response,
+  ): Refund {
+    this.authorize(authorization);
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    const { created, refund } = this.simulator.createRefund(key, request);
+    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
+    return refund;
+  }
+
+  @Get('refunds/:id')
+  getRefund(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+  ): Refund {
+    this.authorize(authorization);
+    return this.simulator.getRefund(id);
+  }
+
+  private requireIdempotencyKey(key: string | undefined): string {
+    if (!key || !/^[A-Za-z0-9-]{8,100}$/.test(key)) {
       throw new HttpException(
         { error: 'idempotency_key_required', message: 'Falta Idempotency-Key' },
         HttpStatus.BAD_REQUEST,
       );
     }
-    const { created, charge } = await this.simulator.createCharge(
-      idempotencyKey,
-      request,
-    );
-    res.status(created ? HttpStatus.CREATED : HttpStatus.OK);
-    return charge;
+    return key;
   }
 
   @Get('charges/:id')

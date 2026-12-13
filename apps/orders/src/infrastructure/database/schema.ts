@@ -4,15 +4,17 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
   serial,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { ORDER_STATUSES } from '@bookstore/contracts';
+import { ORDER_STATUSES, type PaymentMethod } from '@bookstore/contracts';
 
 export const orderStatusEnum = pgEnum('order_status', ORDER_STATUSES);
 
@@ -59,8 +61,10 @@ export const orders = pgTable(
     status: orderStatusEnum('status').notNull().default('PENDING'),
     totalCents: integer('total_cents').notNull(),
     currency: text('currency').notNull(),
-    /** Token de un solo uso de la pasarela; se borra al cerrar el pedido. Nunca la tarjeta. */
-    paymentToken: text('payment_token'),
+    /** Para notificar al cliente y porque algunas pasarelas (Wompi) lo exigen. */
+    customerEmail: text('customer_email'),
+    /** Token de un solo uso de la pasarela (+ aceptaciones); se borra al cerrar el pedido. Nunca la tarjeta. */
+    paymentMethod: jsonb('payment_method').$type<PaymentMethod>(),
     correlationId: text('correlation_id'),
     failureReason: text('failure_reason'),
     createdAt: timestamp('created_at', { withTimezone: true })
@@ -101,7 +105,12 @@ export const orderHistory = pgTable(
       .references(() => orders.id),
     status: orderStatusEnum('status').notNull(),
     note: text('note').notNull(),
+    /** Mensaje que originó la nota: una nota por mensaje aunque llegue repetido. */
+    sourceMessageId: text('source_message_id'),
     at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index('order_history_order_idx').on(t.orderId, t.id)],
+  (t) => [
+    index('order_history_order_idx').on(t.orderId, t.id),
+    uniqueIndex('order_history_source_unique').on(t.sourceMessageId),
+  ],
 );

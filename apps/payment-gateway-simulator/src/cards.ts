@@ -8,6 +8,10 @@ export const SCENARIOS = {
   TIMEOUT: 'timeout',
   FLAKY: 'flaky',
   DUPLICATE_WEBHOOK: 'duplicate-webhook',
+  /** Cobra, pero el webhook nunca sale: payments lo descubre conciliando. */
+  LOST_WEBHOOK: 'lost-webhook',
+  /** Cobra bien, pero la devolución posterior falla. */
+  REFUND_FAILS: 'refund-fails',
 } as const;
 export type Scenario = (typeof SCENARIOS)[keyof typeof SCENARIOS];
 
@@ -17,6 +21,8 @@ const TEST_CARDS: Record<string, Scenario> = {
   '4000000000009995': SCENARIOS.TIMEOUT,
   '4000000000000119': SCENARIOS.FLAKY,
   '4000000000003220': SCENARIOS.DUPLICATE_WEBHOOK,
+  '4000000000000077': SCENARIOS.LOST_WEBHOOK,
+  '4000000000005126': SCENARIOS.REFUND_FAILS,
 };
 
 export const scenarioFor = (cardNumber: string): Scenario =>

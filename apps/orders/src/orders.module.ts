@@ -7,7 +7,7 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { MessagingModule } from '@bookstore/messaging';
+import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
 import { ordersEnvSchema } from './config/orders.env.js';
 import { CheckoutSagaService } from './domain/checkout-saga.service.js';
 import { OrdersService } from './domain/orders.service.js';
@@ -23,7 +23,17 @@ import {
   CheckoutSagaConsumer,
 } from './infrastructure/messaging/checkout-saga.consumer.js';
 import { OrdersRpcHandlers } from './infrastructure/messaging/orders-rpc.handlers.js';
-import { RabbitSagaMessenger } from './infrastructure/messaging/rabbit-saga.messenger.js';
+import {
+  PAYMENT_DEADLINES_QUEUE,
+  PAYMENT_DEADLINE_TIMERS_QUEUE,
+  RabbitSagaMessenger,
+} from './infrastructure/messaging/rabbit-saga.messenger.js';
+
+const CONSUMER_QUEUES = [
+  ORDERS_CATALOG_BOOKS_QUEUE,
+  CHECKOUT_SAGA_QUEUE,
+  PAYMENT_DEADLINES_QUEUE,
+];
 
 @Module({
   imports: [
@@ -35,7 +45,17 @@ import { RabbitSagaMessenger } from './infrastructure/messaging/rabbit-saga.mess
     createLoggerModule('orders'),
     MessagingModule.forService({
       service: 'orders',
-      deadLetterQueues: [ORDERS_CATALOG_BOOKS_QUEUE, CHECKOUT_SAGA_QUEUE],
+      consumerQueues: CONSUMER_QUEUES,
+      timerQueues: [
+        {
+          queue: PAYMENT_DEADLINE_TIMERS_QUEUE,
+          target: PAYMENT_DEADLINES_QUEUE,
+        },
+      ],
+    }),
+    DeadLettersModule.forService({
+      service: 'orders',
+      queues: CONSUMER_QUEUES,
     }),
     PostgresModule.forService({ service: 'orders', schema }),
     TerminusModule,

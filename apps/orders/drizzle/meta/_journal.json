@@ -8,6 +8,20 @@
       "when": 1797114905895,
       "tag": "0000_loose_maverick",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797119219693,
+      "tag": "0001_cuddly_bill_hollister",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797119221285,
+      "tag": "0002_strong_tyger_tiger",
+      "breakpoints": true
     }
   ]
 }

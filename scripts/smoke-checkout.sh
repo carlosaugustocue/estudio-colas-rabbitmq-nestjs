@@ -100,7 +100,7 @@ buy() {
   local token; token=$(tokenize "$3")
   check "checkout con la tarjeta …${3: -4} → 202 (la respuesta no espera al pago)" 202 \
     -X POST -H "authorization: Bearer $CUSTOMER" -H 'content-type: application/json' \
-    "$API/orders/checkout" -d "{\"paymentToken\":\"$token\"}"
+    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$token\"}}"
   expect_eq "el pedido nace PENDING" "$(echo "$BODY" | json "d['status']")" PENDING
   LAST_ORDER=$(echo "$BODY" | json "d['id']")
 }
@@ -130,10 +130,10 @@ check "cantidad 11 (máximo 10) → 400" 400 -X PUT -H "authorization: Bearer $C
   "$API/cart/items/$BOOK" -d '{"quantity":11}'
 check "sin sesión no hay carrito → 401" 401 "$API/cart"
 check "token de pago inventado con formato inválido → 400" 400 -X POST -H "authorization: Bearer $CUSTOMER" \
-  -H 'content-type: application/json' "$API/orders/checkout" -d '{"paymentToken":"4242424242424242"}'
+  -H 'content-type: application/json' "$API/orders/checkout" -d '{"payment":{"token":"4242424242424242"}}'
 check "vaciar el carrito" 200 -X DELETE -H "authorization: Bearer $CUSTOMER" "$API/cart"
 check "checkout con el carrito vacío → 409" 409 -X POST -H "authorization: Bearer $CUSTOMER" -H 'content-type: application/json' \
-  "$API/orders/checkout" -d "{\"paymentToken\":\"$(tokenize 4242424242424242)\"}"
+  "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize 4242424242424242)\"}}"
 
 echo "Pasarela: la tarjeta nunca entra a nuestro sistema"
 check "tarjeta con un dígito mal escrito (Luhn) → 400 en la pasarela" 400 -X POST -H 'content-type: application/json' \
@@ -155,7 +155,7 @@ wait_for "inventory.commit: la venta quedó en el kardex como SALE" sold
 expect_eq "disponible bajó en 2" "$(available "$BOOK")" $((BEFORE - 2))
 expect_eq "reserva COMMITTED" "$(sql inventory "select status from reservations where order_id='$HAPPY'")" COMMITTED
 expect_eq "pago SUCCEEDED en payments" "$(sql payments "select status from payments where order_id='$HAPPY'")" SUCCEEDED
-expect_eq "el token de pago se borró del pedido" "$(sql orders "select coalesce(payment_token,'(borrado)') from orders where id='$HAPPY'")" "(borrado)"
+expect_eq "el medio de pago se borró del pedido" "$(sql orders "select coalesce(payment_method::text,'(borrado)') from orders where id='$HAPPY'")" "(borrado)"
 expect_eq "el carrito quedó vacío tras el checkout" "$(curl -s -H "authorization: Bearer $CUSTOMER" "$API/cart" | json "len(d['items'])")" 0
 check "otro cliente no puede ver el pedido → 404" 404 -H "authorization: Bearer $OTHER" "$API/orders/$HAPPY"
 check "el admin sí lo ve" 200 -H "authorization: Bearer $ADMIN" "$API/orders/$HAPPY"
@@ -194,14 +194,14 @@ ok "pago $PAYMENT_ID"
 echo "Webhooks falsos"
 FAKE="{\"id\":\"evt_falso_$RUN\",\"type\":\"charge.succeeded\",\"created\":$RUN,\"data\":{\"id\":\"ch_falso\",\"status\":\"succeeded\",\"amountCents\":100,\"currency\":\"COP\",\"failureCode\":null,\"metadata\":{\"paymentId\":\"$PAYMENT_ID\",\"orderId\":\"$DUP\"}}}"
 check "webhook sin firma → 401" 401 -X POST -H 'content-type: application/json' \
-  "http://localhost:${PAYMENTS_PORT}/webhooks/payment-gateway" -d "$FAKE"
+  "http://localhost:${PAYMENTS_PORT}/webhooks/simulator" -d "$FAKE"
 BAD_SIG="t=$RUN,v1=$(printf '%s' "$FAKE" | openssl dgst -sha256 -hmac 'clave-equivocada-123456' -r | cut -d' ' -f1)"
 check "webhook firmado con otra clave → 401" 401 -X POST -H 'content-type: application/json' \
-  -H "x-gateway-signature: $BAD_SIG" "http://localhost:${PAYMENTS_PORT}/webhooks/payment-gateway" -d "$FAKE"
+  -H "x-gateway-signature: $BAD_SIG" "http://localhost:${PAYMENTS_PORT}/webhooks/simulator" -d "$FAKE"
 OLD=$((RUN - 600))
 OLD_SIG="t=$OLD,v1=$(printf '%s' "$OLD.$FAKE" | openssl dgst -sha256 -hmac "$PAYMENT_WEBHOOK_SECRET" -r | cut -d' ' -f1)"
 check "webhook auténtico pero de hace 10 min (replay) → 401" 401 -X POST -H 'content-type: application/json' \
-  -H "x-gateway-signature: $OLD_SIG" "http://localhost:${PAYMENTS_PORT}/webhooks/payment-gateway" -d "$FAKE"
+  -H "x-gateway-signature: $OLD_SIG" "http://localhost:${PAYMENTS_PORT}/webhooks/simulator" -d "$FAKE"
 
 echo "Listado"
 check "la clienta lista sus pedidos" 200 -H "authorization: Bearer $CUSTOMER" "$API/orders"

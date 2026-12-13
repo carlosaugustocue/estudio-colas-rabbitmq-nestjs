@@ -9,7 +9,13 @@ import {
   EXCHANGE_TYPES,
   type ServiceName,
 } from '@bookstore/contracts';
+import { MessageConsumer } from './consumer.js';
 import { deadLetterQueueName } from './dead-letter.js';
+import {
+  RETRY_DELAYS_MS,
+  retryQueueArguments,
+  retryQueueName,
+} from './retry-policy.js';
 import {
   EventPublisher,
   MESSAGING_SERVICE_NAME,
@@ -19,11 +25,17 @@ import { buildRabbitUri } from './rabbitmq-uri.js';
 export interface MessagingModuleOptions {
   service: ServiceName;
   /**
-   * Colas del servicio que tienen DLQ. Para cada una se declara `<cola>.dlq`
-   * enlazada al DLX. Las colas deben empezar por `<service>.`: es lo único
-   * que el usuario de RabbitMQ del servicio puede crear.
+   * Colas que consume el servicio. Para cada una se declaran `<cola>.dlq`
+   * (enlazada al DLX) y sus colas de espera para reintentos
+   * (`<cola>.retry.1s`, `.5s`, `.30s`). Deben empezar por `<service>.`: es
+   * lo único que el usuario de RabbitMQ del servicio puede crear.
    */
-  deadLetterQueues?: readonly string[];
+  consumerQueues?: readonly string[];
+  /**
+   * Colas de espera para temporizadores (ver EventPublisher.publishDelayed):
+   * nadie las consume; al caducar, cada mensaje pasa a `target`.
+   */
+  timerQueues?: readonly { queue: string; target: string }[];
 }
 
 const CONNECTION_TIMEOUT_MS = 20_000;
@@ -36,7 +48,7 @@ function buildRabbitConfig(
   config: ConfigService,
   options: MessagingModuleOptions,
 ): RabbitMQConfig {
-  const { service, deadLetterQueues = [] } = options;
+  const { service, consumerQueues = [], timerQueues = [] } = options;
   return {
     uri: buildRabbitUri({
       user: service,
@@ -55,12 +67,34 @@ function buildRabbitConfig(
       type: EXCHANGE_TYPES[name],
       createExchangeIfNotExists: false,
     })),
-    queues: deadLetterQueues.map((queue) => ({
-      name: deadLetterQueueName(queue),
-      options: { durable: true },
-      exchange: EXCHANGES.DEAD_LETTER,
-      routingKey: queue,
-    })),
+    queues: [
+      ...consumerQueues.flatMap((queue) => [
+        {
+          name: deadLetterQueueName(queue),
+          options: { durable: true },
+          exchange: EXCHANGES.DEAD_LETTER,
+          routingKey: queue,
+        },
+        ...RETRY_DELAYS_MS.map((delayMs) => ({
+          name: retryQueueName(queue, delayMs),
+          options: {
+            durable: true,
+            arguments: retryQueueArguments(queue, delayMs),
+          },
+        })),
+      ]),
+      ...timerQueues.map(({ queue, target }) => ({
+        name: queue,
+        options: {
+          durable: true,
+          arguments: {
+            'x-queue-type': 'classic',
+            'x-dead-letter-exchange': '',
+            'x-dead-letter-routing-key': target,
+          },
+        },
+      })),
+    ],
     defaultPublishOptions: { persistent: true },
     connectionInitOptions: { wait: true, timeout: CONNECTION_TIMEOUT_MS },
     enableDirectReplyTo: true,
@@ -84,8 +118,9 @@ export class MessagingModule {
       providers: [
         { provide: MESSAGING_SERVICE_NAME, useValue: options.service },
         EventPublisher,
+        MessageConsumer,
       ],
-      exports: [RabbitMQModule, EventPublisher],
+      exports: [RabbitMQModule, EventPublisher, MessageConsumer],
     };
   }
 }

@@ -7,7 +7,7 @@ import {
   bookSnapshotEventSchema,
 } from '@bookstore/contracts';
 import {
-  consumeMessage,
+  MessageConsumer,
   quorumQueueWithDeadLetter,
 } from '@bookstore/messaging';
 import { ORDERS_PORTS, type OrdersRepository } from '../../domain/ports.js';
@@ -24,6 +24,7 @@ export class OrdersCatalogBooksConsumer {
   private readonly logger = new Logger(OrdersCatalogBooksConsumer.name);
 
   constructor(
+    private readonly consumer: MessageConsumer,
     @Inject(ORDERS_PORTS.REPOSITORY) private readonly orders: OrdersRepository,
   ) {}
 
@@ -34,12 +35,13 @@ export class OrdersCatalogBooksConsumer {
     queueOptions: quorumQueueWithDeadLetter(ORDERS_CATALOG_BOOKS_QUEUE),
   })
   handle(payload: unknown, msg: ConsumeMessage): Promise<Nack | undefined> {
-    return consumeMessage(
-      this.logger,
-      msg,
-      bookSnapshotEventSchema,
+    return this.consumer.consume({
+      logger: this.logger,
+      queue: ORDERS_CATALOG_BOOKS_QUEUE,
+      message: msg,
+      schema: bookSnapshotEventSchema,
       payload,
-      (snapshot) => this.orders.applyBookSnapshot(snapshot),
-    );
+      handler: (snapshot) => this.orders.applyBookSnapshot(snapshot),
+    });
   }
 }

@@ -10,6 +10,8 @@ export * from './inventory/inventory.rpc.js';
 export * from './orders/orders.rpc.js';
 export * from './commands/saga.commands.js';
 export * from './payments/payment-gateway.js';
+export * from './payments/payments.rpc.js';
+export * from './messaging/dead-letters.rpc.js';
 export * from './events/system.events.js';
 export * from './events/user.events.js';
 export * from './events/book.events.js';

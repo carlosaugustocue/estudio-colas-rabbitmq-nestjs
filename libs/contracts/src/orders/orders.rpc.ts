@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { actorSchema, paginationSchema } from '../common/common.schemas.js';
+import { paymentMethodSchema } from '../payments/payments.rpc.js';
 
 /** Routing keys de bookstore.rpc atendidas por el servicio orders. */
 export const ORDERS_RPC = {
@@ -9,6 +10,7 @@ export const ORDERS_RPC = {
   CHECKOUT: 'orders.checkout',
   GET_ORDER: 'orders.get-order',
   LIST_ORDERS: 'orders.list-orders',
+  CANCEL_ORDER: 'orders.cancel-order',
 } as const;
 
 export const ORDER_STATUSES = [
@@ -18,20 +20,15 @@ export const ORDER_STATUSES = [
   'CONFIRMED',
   'REJECTED',
   'PAYMENT_FAILED',
+  /** Nadie pagó a tiempo: se liberó la reserva. */
+  'EXPIRED',
+  /** El cliente lo canceló (con reembolso si ya había pagado). */
+  'CANCELLED',
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const MAX_UNITS_PER_LINE = 10;
 export const MAX_CART_LINES = 20;
-
-/**
- * Token que entrega la pasarela al tokenizar la tarjeta. El número de la
- * tarjeta nunca pasa por nuestros servicios: el cliente se lo da directamente
- * a la pasarela y nos manda solo este token.
- */
-export const paymentTokenSchema = z
-  .string()
-  .regex(/^tok_[A-Za-z0-9]{16,64}$/, 'token de pago inválido');
 
 export const getCartRequestSchema = z.object({ actor: actorSchema });
 
@@ -44,9 +41,19 @@ export const setCartItemRequestSchema = z.object({
 
 export const clearCartRequestSchema = z.object({ actor: actorSchema });
 
+/**
+ * El gateway añade el email del cliente (sale del JWT): algunas pasarelas,
+ * como Wompi, lo exigen para cobrar.
+ */
 export const checkoutRequestSchema = z.object({
   actor: actorSchema,
-  paymentToken: paymentTokenSchema,
+  customerEmail: z.email(),
+  payment: paymentMethodSchema,
+});
+
+export const cancelOrderRequestSchema = z.object({
+  actor: actorSchema,
+  orderId: z.uuid(),
 });
 
 export const getOrderRequestSchema = z.object({
@@ -62,6 +69,7 @@ export type SetCartItemRequest = z.infer<typeof setCartItemRequestSchema>;
 export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>;
 export type GetOrderRequest = z.infer<typeof getOrderRequestSchema>;
 export type ListOrdersRequest = z.infer<typeof listOrdersRequestSchema>;
+export type CancelOrderRequest = z.infer<typeof cancelOrderRequestSchema>;
 
 export interface CartLine {
   bookId: string;

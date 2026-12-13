@@ -29,12 +29,11 @@ export interface QuorumQueueOptions extends DeadLetterQueueOptions {
 
 /**
  * Cola quorum (replicada, la recomendada en RabbitMQ 4) con DLQ y límite de
- * entregas. Un error pasajero (la BD se cayó un momento) se devuelve a la
- * cola con requeue y se vuelve a intentar; un mensaje que falla siempre
- * ("mensaje veneno") se manda a la DLQ al llegar al límite, en vez de
- * bloquear la cola para siempre.
- *
- * El reintento es inmediato: la espera progresiva (backoff) llega en la fase 4.
+ * entregas. Los reintentos con espera los programa MessageConsumer (colas
+ * `.retry.*`); el límite de entregas es la red de seguridad para lo que
+ * vuelve a la cola sin pasar por él (un servicio que se cae a mitad de un
+ * mensaje): un "mensaje veneno" que tumba al consumidor acaba en la DLQ en
+ * vez de bloquear la cola para siempre.
  */
 export function quorumQueueWithDeadLetter(
   queue: string,

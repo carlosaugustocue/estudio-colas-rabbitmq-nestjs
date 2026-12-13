@@ -55,6 +55,10 @@ class StubReservations implements ReservationsRepository {
     this.calls.push({ op: 'release', args });
     return this.settleResult;
   }
+  async restock(...args: unknown[]): Promise<ReservationOutcome> {
+    this.calls.push({ op: 'restock', args });
+    return this.settleResult;
+  }
 }
 
 function setup() {
@@ -130,6 +134,21 @@ describe('ReservationsService.commit / release', () => {
     const s = setup();
     await s.service.release({ orderId, reason: 'Pago rechazado' }, meta);
     expect(s.events.names()).toEqual(['stock.released']);
+  });
+
+  it('restock aplicado (pedido pagado y cancelado) → stock.restocked, con el correlationId para el kardex', async () => {
+    const s = setup();
+    expect(
+      await s.service.restock(
+        { orderId, reason: 'Cancelado por el cliente' },
+        meta,
+      ),
+    ).toBe('done');
+    expect(s.events.names()).toEqual(['stock.restocked']);
+    expect(s.repository.calls[0]).toMatchObject({
+      op: 'restock',
+      args: [orderId, expect.anything(), 'pedido-123'],
+    });
   });
 
   it.each<ReservationOutcome>(['duplicate', 'not-found', 'not-reserved'])(
