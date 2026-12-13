@@ -179,7 +179,7 @@ check "un cliente no puede ver la DLQ → 403" 403 -H "authorization: Bearer $CU
 check "el admin lista las DLQ de todos los servicios" 200 -H "authorization: Bearer $ADMIN" "$API/admin/dead-letters"
 LISTED=$(echo "$BODY" | json "[q['messages'] for s in d if s['service']=='inventory' for q in (s['queues'] or []) if q['queue']=='inventory.catalog-books'][0]")
 if (( LISTED >= 1 )); then ok "inventory reporta $LISTED mensaje(s) en inventory.catalog-books"; else fail "la lista no muestra el mensaje"; fi
-expect_eq "los tres servicios respondieron" "$(echo "$BODY" | json "sum(1 for s in d if s['error'] is None)")" 3
+expect_eq "los cuatro servicios respondieron" "$(echo "$BODY" | json "sum(1 for s in d if s['error'] is None)")" 4
 check "reenviar a una cola ajena → 404" 404 -X POST -H "authorization: Bearer $ADMIN" -H 'content-type: application/json' \
   "$API/admin/dead-letters/inventory/replay" -d '{"queue":"orders.checkout-saga","limit":1}'
 BEFORE_DLQ=$(dlq_count)

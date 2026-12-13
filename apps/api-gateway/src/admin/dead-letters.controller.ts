@@ -25,6 +25,7 @@ import { RpcClient } from '../rpc/rpc-client.js';
 export const DLQ_SERVICES = [
   'inventory',
   'orders',
+  'promotions',
   'payments',
 ] as const satisfies readonly ServiceName[];
 

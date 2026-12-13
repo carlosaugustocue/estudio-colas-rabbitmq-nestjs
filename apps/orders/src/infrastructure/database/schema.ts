@@ -14,7 +14,11 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { ORDER_STATUSES, type PaymentMethod } from '@bookstore/contracts';
+import {
+  ORDER_STATUSES,
+  type AppliedDiscount,
+  type PaymentMethod,
+} from '@bookstore/contracts';
 
 export const orderStatusEnum = pgEnum('order_status', ORDER_STATUSES);
 
@@ -59,6 +63,15 @@ export const orders = pgTable(
     id: uuid('id').primaryKey(),
     customerId: uuid('customer_id').notNull(),
     status: orderStatusEnum('status').notNull().default('PENDING'),
+    /** Suma de las líneas a precio congelado. */
+    subtotalCents: integer('subtotal_cents').notNull(),
+    /** Descuentos de promotions; total = subtotal - descuento. */
+    discountCents: integer('discount_cents').notNull().default(0),
+    discounts: jsonb('discounts')
+      .$type<AppliedDiscount[]>()
+      .notNull()
+      .default([]),
+    couponCode: text('coupon_code'),
     totalCents: integer('total_cents').notNull(),
     currency: text('currency').notNull(),
     /** Para notificar al cliente y porque algunas pasarelas (Wompi) lo exigen. */
@@ -77,6 +90,10 @@ export const orders = pgTable(
   (t) => [
     index('orders_customer_created_idx').on(t.customerId, t.createdAt),
     check('orders_total_positive', sql`${t.totalCents} > 0`),
+    check(
+      'orders_total_matches',
+      sql`${t.totalCents} = ${t.subtotalCents} - ${t.discountCents}`,
+    ),
   ],
 );
 

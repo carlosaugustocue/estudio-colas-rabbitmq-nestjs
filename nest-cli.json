@@ -99,6 +99,15 @@
       "compilerOptions": {
         "tsConfigPath": "apps/payment-gateway-simulator/tsconfig.app.json"
       }
+    },
+    "promotions": {
+      "type": "application",
+      "root": "apps/promotions",
+      "entryFile": "main",
+      "sourceRoot": "apps/promotions/src",
+      "compilerOptions": {
+        "tsConfigPath": "apps/promotions/tsconfig.app.json"
+      }
     }
   }
 }

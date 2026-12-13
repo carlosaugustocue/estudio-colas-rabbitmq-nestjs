@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { Actor, MessageMetadata, Order } from '@bookstore/contracts';
 import { CheckoutSagaService } from './checkout-saga.service.js';
 import { OrdersService } from './orders.service.js';
-import { InMemoryOrders, RecordingMessenger } from './testing/fakes.js';
+import {
+  FakePromotions,
+  InMemoryOrders,
+  RecordingMessenger,
+} from './testing/fakes.js';
 
 const customer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
 const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
@@ -13,6 +17,7 @@ const checkoutBy = (actor: Actor) => ({
   actor,
   customerEmail: EMAIL,
   payment: { token: TOKEN },
+  couponCode: null,
 });
 
 const meta = (messageId: string): MessageMetadata => ({
@@ -26,7 +31,8 @@ const meta = (messageId: string): MessageMetadata => ({
 async function setup() {
   const repo = new InMemoryOrders();
   const messenger = new RecordingMessenger();
-  const orders = new OrdersService(repo, messenger);
+  const promotions = new FakePromotions();
+  const orders = new OrdersService(repo, messenger, promotions);
   const saga = new CheckoutSagaService(repo, messenger);
   const bookId = randomUUID();
   await repo.applyBookSnapshot({
@@ -39,7 +45,7 @@ async function setup() {
     version: 1,
     changedFields: [],
   });
-  return { repo, messenger, orders, saga, bookId };
+  return { repo, messenger, promotions, orders, saga, bookId };
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -342,6 +348,7 @@ describe('cobro con el medio de pago del cliente', () => {
       actor: customer,
       customerEmail: EMAIL,
       payment,
+      couponCode: null,
     });
     if (!placed.ok) throw new Error('checkout');
     s.messenger.sent.length = 0;
@@ -515,6 +522,127 @@ describe('devoluciones', () => {
       'Pedido creado',
       'Dinero devuelto al cliente',
       'La devolución falló (void_rejected): requiere revisión manual',
+    ]);
+  });
+});
+
+describe('descuentos (promotions)', () => {
+  const addTwo = (s: Setup) =>
+    s.orders.setCartItem({ actor: customer, bookId: s.bookId, quantity: 2 });
+  const withCoupon = (couponCode: string) => ({
+    ...checkoutBy(customer),
+    couponCode,
+  });
+
+  it('el carrito muestra subtotal, descuento y total con el cupón', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.discountCents = 1_000_000;
+    const cart = await s.orders.getCart({
+      actor: customer,
+      couponCode: 'DIEZ',
+    });
+    expect(cart).toMatchObject({
+      ok: true,
+      data: {
+        subtotalCents: 9_000_000,
+        discountCents: 1_000_000,
+        totalCents: 8_000_000,
+        coupon: { code: 'DIEZ', status: 'APPLIED' },
+        pricingAvailable: true,
+      },
+    });
+  });
+
+  it('si promotions no responde, el carrito sale a precio lleno y lo avisa', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.next = 'unavailable';
+    const cart = await s.orders.getCart({ actor: customer, couponCode: null });
+    expect(cart).toMatchObject({
+      ok: true,
+      data: {
+        totalCents: 9_000_000,
+        discountCents: 0,
+        pricingAvailable: false,
+      },
+    });
+  });
+
+  it('el pedido guarda el descuento y cobra el total con descuento', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.discountCents = 1_000_000;
+    const placed = await s.orders.checkout(withCoupon('DIEZ'));
+    expect(placed).toMatchObject({
+      ok: true,
+      data: {
+        subtotalCents: 9_000_000,
+        discountCents: 1_000_000,
+        totalCents: 8_000_000,
+        couponCode: 'DIEZ',
+      },
+    });
+    if (!placed.ok) throw new Error('checkout');
+    // promotions apartó los usos con el mismo id con que se creó el pedido.
+    expect(s.promotions.requests.at(-1)).toMatchObject({
+      kind: 'reserve',
+      request: { orderId: placed.data.id, couponCode: 'DIEZ' },
+    });
+    s.messenger.sent.length = 0;
+    await s.saga.onStockReserved(
+      { orderId: placed.data.id, expiresAt: '2026-06-01T10:15:00.000Z' },
+      meta('reserved'),
+    );
+    expect(s.messenger.sent[0]).toMatchObject({
+      routingKey: 'payment.charge',
+      payload: { amountCents: 8_000_000 },
+    });
+  });
+
+  it('sin respuesta de promotions no se vende: UNAVAILABLE, sin pedido y el carrito intacto', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.next = 'unavailable';
+    expect(await s.orders.checkout(checkoutBy(customer))).toMatchObject({
+      ok: false,
+      error: { code: 'UNAVAILABLE' },
+    });
+    expect(s.repo.orders.size).toBe(0);
+    expect(await s.repo.getCart(customer.id)).toHaveLength(1);
+    expect(s.messenger.sent).toHaveLength(0);
+  });
+
+  it('un cupón rechazado detiene la compra con el mensaje de promotions', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.next = 'rejected';
+    s.promotions.rejectMessage = 'El cupón ya no tiene usos disponibles';
+    expect(await s.orders.checkout(withCoupon('AGOTADO'))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'CONFLICT',
+        message: 'El cupón ya no tiene usos disponibles',
+      },
+    });
+    expect(s.repo.orders.size).toBe(0);
+  });
+
+  it('si el carrito cambia mientras se calculaba, no se crea el pedido y los usos se devuelven', async () => {
+    const s = await setup();
+    await addTwo(s);
+    s.promotions.discountCents = 1_000_000;
+    s.promotions.afterReserve = () => {
+      void s.repo.setCartItem(customer.id, s.bookId, 3, 20);
+    };
+    const result = await s.orders.checkout(withCoupon('DIEZ'));
+    expect(result).toMatchObject({ ok: false, error: { code: 'CONFLICT' } });
+    expect(s.repo.orders.size).toBe(0);
+    expect(s.messenger.sent).toEqual([
+      expect.objectContaining({
+        kind: 'command',
+        routingKey: 'promotions.release',
+      }),
     ]);
   });
 });

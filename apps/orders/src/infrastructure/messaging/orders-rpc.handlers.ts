@@ -37,7 +37,7 @@ export class OrdersRpcHandlers {
       ORDERS_RPC.GET_CART,
       getCartRequestSchema,
       payload,
-      (req) => this.orders.getCart(req.actor),
+      (req) => this.orders.getCart(req),
     );
   }
 

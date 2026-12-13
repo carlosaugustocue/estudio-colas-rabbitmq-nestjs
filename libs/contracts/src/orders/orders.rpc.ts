@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { actorSchema, paginationSchema } from '../common/common.schemas.js';
 import { paymentMethodSchema } from '../payments/payments.rpc.js';
+import {
+  couponCodeSchema,
+  type AppliedDiscount,
+  type CouponResult,
+} from '../promotions/promotions.rpc.js';
+import { MAX_UNITS_PER_LINE } from './cart-limits.js';
 
 /** Routing keys de bookstore.rpc atendidas por el servicio orders. */
 export const ORDERS_RPC = {
@@ -27,10 +33,13 @@ export const ORDER_STATUSES = [
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
-export const MAX_UNITS_PER_LINE = 10;
-export const MAX_CART_LINES = 20;
+export { MAX_CART_LINES, MAX_UNITS_PER_LINE } from './cart-limits.js';
 
-export const getCartRequestSchema = z.object({ actor: actorSchema });
+/** Con `couponCode`, el carrito muestra cómo quedaría con ese cupón (no lo aparta). */
+export const getCartRequestSchema = z.object({
+  actor: actorSchema,
+  couponCode: couponCodeSchema.nullable().default(null),
+});
 
 /** quantity = 0 quita el libro del carrito. */
 export const setCartItemRequestSchema = z.object({
@@ -49,6 +58,7 @@ export const checkoutRequestSchema = z.object({
   actor: actorSchema,
   customerEmail: z.email(),
   payment: paymentMethodSchema,
+  couponCode: couponCodeSchema.nullable().default(null),
 });
 
 export const cancelOrderRequestSchema = z.object({
@@ -65,6 +75,7 @@ export const listOrdersRequestSchema = paginationSchema.extend({
   actor: actorSchema,
 });
 
+export type GetCartRequest = z.infer<typeof getCartRequestSchema>;
 export type SetCartItemRequest = z.infer<typeof setCartItemRequestSchema>;
 export type CheckoutRequest = z.infer<typeof checkoutRequestSchema>;
 export type GetOrderRequest = z.infer<typeof getOrderRequestSchema>;
@@ -81,7 +92,14 @@ export interface CartLine {
 
 export interface Cart {
   items: CartLine[];
+  subtotalCents: number;
+  discountCents: number;
+  /** Lo que se pagaría: subtotal - descuentos. */
   totalCents: number;
+  discounts: AppliedDiscount[];
+  coupon: CouponResult | null;
+  /** false si promotions no respondió: el total aún no incluye descuentos. */
+  pricingAvailable: boolean;
   currency: string;
 }
 
@@ -96,7 +114,12 @@ export interface Order {
   customerId: string;
   status: OrderStatus;
   items: CartLine[];
+  subtotalCents: number;
+  discountCents: number;
+  /** Lo que se cobra: subtotal - descuentos. */
   totalCents: number;
+  discounts: AppliedDiscount[];
+  couponCode: string | null;
   currency: string;
   failureReason: string | null;
   /** Cada paso de la saga queda registrado: sirve para ver cómo avanzó el pedido. */

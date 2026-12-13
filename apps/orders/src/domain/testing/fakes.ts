@@ -8,12 +8,17 @@ import type {
   Page,
   Pagination,
   PaymentMethod,
+  QuoteRequest,
+  ReservePromotionsRequest,
 } from '@bookstore/contracts';
+import { sameLines } from '../same-lines.js';
 import {
   STORE_CURRENCY,
   type CreateOrderOutcome,
   type NewOrder,
   type OrdersRepository,
+  type PricingOutcome,
+  type PromotionsPricing,
   type SagaMessenger,
   type SagaOrder,
   type SetCartItemOutcome,
@@ -104,13 +109,18 @@ export class InMemoryOrders implements OrdersRepository {
     if (inactive.length > 0) {
       return { kind: 'unavailable', titles: inactive.map((i) => i.title) };
     }
+    if (!sameLines(items, o.quotedLines)) return { kind: 'cart-changed' };
     const now = new Date().toISOString();
     const order: Order = {
-      id: randomUUID(),
+      id: o.id,
       customerId: o.customerId,
       status: 'PENDING',
       items,
-      totalCents: items.reduce((sum, i) => sum + i.lineTotalCents, 0),
+      subtotalCents: o.pricing.subtotalCents,
+      discountCents: o.pricing.discountCents,
+      totalCents: o.pricing.totalCents,
+      discounts: o.pricing.discounts,
+      couponCode: o.couponCode,
       currency: STORE_CURRENCY,
       failureReason: null,
       history: [{ status: 'PENDING', note: 'Pedido creado', at: now }],
@@ -276,5 +286,69 @@ export class RecordingMessenger implements SagaMessenger {
       throw new Error('RabbitMQ no aceptó el mensaje');
     }
     this.sent.push(message);
+  }
+}
+
+/**
+ * promotions de mentira: sin descuentos salvo que el test fije `discountCents`
+ * (y un cupón). Recuerda qué se le pidió.
+ */
+export class FakePromotions implements PromotionsPricing {
+  discountCents = 0;
+  next: PricingOutcome['kind'] = 'ok';
+  rejectMessage = 'El cupón no existe';
+  /** Se ejecuta justo después de calcular (para simular que el carrito cambia). */
+  afterReserve: (() => void) | null = null;
+  readonly requests: { kind: 'quote' | 'reserve'; request: QuoteRequest }[] =
+    [];
+
+  async quote(request: QuoteRequest): Promise<PricingOutcome> {
+    this.requests.push({ kind: 'quote', request });
+    return this.answer(request);
+  }
+
+  async reserve(request: ReservePromotionsRequest): Promise<PricingOutcome> {
+    this.requests.push({ kind: 'reserve', request });
+    const outcome = this.answer(request);
+    this.afterReserve?.();
+    return outcome;
+  }
+
+  private answer(request: QuoteRequest): PricingOutcome {
+    if (this.next === 'unavailable') return { kind: 'unavailable' };
+    if (this.next === 'rejected') {
+      return { kind: 'rejected', message: this.rejectMessage };
+    }
+    const subtotal = request.lines.reduce(
+      (sum, l) => sum + l.unitPriceCents * l.quantity,
+      0,
+    );
+    const discounts =
+      this.discountCents > 0
+        ? [
+            {
+              promotionId: randomUUID(),
+              name: 'Promo de prueba',
+              code: request.couponCode,
+              amountCents: this.discountCents,
+            },
+          ]
+        : [];
+    return {
+      kind: 'ok',
+      quote: {
+        subtotalCents: subtotal,
+        discountCents: this.discountCents,
+        totalCents: subtotal - this.discountCents,
+        discounts,
+        coupon: request.couponCode
+          ? {
+              code: request.couponCode,
+              status: 'APPLIED',
+              message: 'Cupón aplicado',
+            }
+          : null,
+      },
+    };
   }
 }

@@ -23,6 +23,7 @@ import {
   CheckoutSagaConsumer,
 } from './infrastructure/messaging/checkout-saga.consumer.js';
 import { OrdersRpcHandlers } from './infrastructure/messaging/orders-rpc.handlers.js';
+import { RabbitPromotionsClient } from './infrastructure/messaging/rabbit-promotions.client.js';
 import {
   PAYMENT_DEADLINES_QUEUE,
   PAYMENT_DEADLINE_TIMERS_QUEUE,
@@ -65,6 +66,7 @@ const CONSUMER_QUEUES = [
     OrdersService,
     CheckoutSagaService,
     OrdersRpcHandlers,
+    { provide: ORDERS_PORTS.PROMOTIONS, useClass: RabbitPromotionsClient },
     OrdersCatalogBooksConsumer,
     CheckoutSagaConsumer,
     { provide: ORDERS_PORTS.REPOSITORY, useClass: DrizzleOrdersRepository },

@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   INVENTORY_COMMANDS,
   MAX_CART_LINES,
   ORDER_EVENTS,
   PAYMENT_COMMANDS,
+  PROMOTION_COMMANDS,
   rpcFail,
   rpcOk,
   type Actor,
@@ -11,6 +13,9 @@ import {
   type Cart,
   type CartLine,
   type CheckoutRequest,
+  type GetCartRequest,
+  type PricedLine,
+  type Quote,
   type GetOrderRequest,
   type ListOrdersRequest,
   type Order,
@@ -18,6 +23,7 @@ import {
   type OrderSummary,
   type Page,
   type RefundPaymentCommand,
+  type ReleasePromotionsCommand,
   type ReserveStockCommand,
   type RpcResult,
   type SetCartItemRequest,
@@ -27,14 +33,34 @@ import {
   ORDERS_PORTS,
   STORE_CURRENCY,
   type OrdersRepository,
+  type PromotionsPricing,
   type SagaMessenger,
 } from './ports.js';
 
-export const toCart = (items: CartLine[]): Cart => ({
-  items,
-  totalCents: items.reduce((sum, line) => sum + line.lineTotalCents, 0),
-  currency: STORE_CURRENCY,
-});
+const subtotalOf = (items: readonly CartLine[]): number =>
+  items.reduce((sum, line) => sum + line.lineTotalCents, 0);
+
+/** Carrito con descuentos; sin `quote` (promotions no respondió) va a precio lleno. */
+export const toCart = (items: CartLine[], quote: Quote | null): Cart => {
+  const subtotal = subtotalOf(items);
+  return {
+    items,
+    subtotalCents: subtotal,
+    discountCents: quote?.discountCents ?? 0,
+    totalCents: quote?.totalCents ?? subtotal,
+    discounts: quote?.discounts ?? [],
+    coupon: quote?.coupon ?? null,
+    pricingAvailable: quote !== null || items.length === 0,
+    currency: STORE_CURRENCY,
+  };
+};
+
+const pricedLines = (items: readonly CartLine[]): PricedLine[] =>
+  items.map((i) => ({
+    bookId: i.bookId,
+    unitPriceCents: i.unitPriceCents,
+    quantity: i.quantity,
+  }));
 
 export const orderEvent = (
   order: Pick<
@@ -60,10 +86,29 @@ export class OrdersService {
   constructor(
     @Inject(ORDERS_PORTS.REPOSITORY) private readonly orders: OrdersRepository,
     @Inject(ORDERS_PORTS.MESSENGER) private readonly messenger: SagaMessenger,
+    @Inject(ORDERS_PORTS.PROMOTIONS)
+    private readonly promotions: PromotionsPricing,
   ) {}
 
-  async getCart(actor: Actor): Promise<RpcResult<Cart>> {
-    return rpcOk(toCart(await this.orders.getCart(actor.id)));
+  async getCart(req: GetCartRequest): Promise<RpcResult<Cart>> {
+    return rpcOk(await this.pricedCart(req.actor, req.couponCode));
+  }
+
+  /** El carrito con sus descuentos. Si promotions no responde, se muestra a precio lleno. */
+  private async pricedCart(
+    actor: Actor,
+    couponCode: string | null,
+  ): Promise<Cart> {
+    const items = await this.orders.getCart(actor.id);
+    if (items.length === 0) {
+      return toCart(items, null);
+    }
+    const outcome = await this.promotions.quote({
+      customerId: actor.id,
+      couponCode,
+      lines: pricedLines(items),
+    });
+    return toCart(items, outcome.kind === 'ok' ? outcome.quote : null);
   }
 
   async setCartItem(req: SetCartItemRequest): Promise<RpcResult<Cart>> {
@@ -84,13 +129,13 @@ export class OrdersService {
           `El carrito admite como máximo ${MAX_CART_LINES} libros distintos`,
         );
       case 'ok':
-        return this.getCart(req.actor);
+        return rpcOk(await this.pricedCart(req.actor, null));
     }
   }
 
   async clearCart(actor: Actor): Promise<RpcResult<Cart>> {
     await this.orders.clearCart(actor.id);
-    return rpcOk(toCart([]));
+    return rpcOk(toCart([], null));
   }
 
   /**
@@ -101,12 +146,49 @@ export class OrdersService {
     req: CheckoutRequest,
     correlationId?: string,
   ): Promise<RpcResult<Order>> {
+    const items = await this.orders.getCart(req.actor.id);
+    if (items.length === 0) {
+      return rpcFail('CONFLICT', 'El carrito está vacío');
+    }
+
+    // Primero los descuentos: promotions los calcula y aparta los usos de los
+    // cupones para este pedido. Sin respuesta no se vende: el cliente vería un
+    // total distinto al que se le cobra.
+    const orderId = randomUUID();
+    const pricing = await this.promotions.reserve({
+      orderId,
+      customerId: req.actor.id,
+      couponCode: req.couponCode,
+      lines: pricedLines(items),
+    });
+    if (pricing.kind === 'unavailable') {
+      return rpcFail(
+        'UNAVAILABLE',
+        'No pudimos calcular los descuentos; intenta de nuevo en un momento',
+      );
+    }
+    if (pricing.kind === 'rejected') {
+      return rpcFail('CONFLICT', pricing.message);
+    }
+
     const outcome = await this.orders.createOrderFromCart({
+      id: orderId,
       customerId: req.actor.id,
       customerEmail: req.customerEmail,
       paymentMethod: req.payment,
       correlationId: correlationId ?? null,
+      pricing: pricing.quote,
+      couponCode: req.couponCode,
+      quotedLines: items,
     });
+    if (outcome.kind !== 'created') {
+      await this.releasePromotions(
+        orderId,
+        pricing.quote,
+        outcome.kind,
+        correlationId,
+      );
+    }
     if (outcome.kind === 'empty-cart') {
       return rpcFail('CONFLICT', 'El carrito está vacío');
     }
@@ -114,6 +196,12 @@ export class OrdersService {
       return rpcFail(
         'CONFLICT',
         `Ya no están a la venta: ${outcome.titles.join(', ')}`,
+      );
+    }
+    if (outcome.kind === 'cart-changed') {
+      return rpcFail(
+        'CONFLICT',
+        'Tu carrito cambió mientras comprabas; revisa el total e intenta de nuevo',
       );
     }
 
@@ -135,6 +223,25 @@ export class OrdersService {
       trace,
     );
     return rpcOk(order);
+  }
+
+  /** El pedido no se creó: los usos de cupón apartados se devuelven. */
+  private async releasePromotions(
+    orderId: string,
+    quote: Quote,
+    reason: string,
+    correlationId?: string,
+  ): Promise<void> {
+    if (quote.discounts.length === 0) {
+      return;
+    }
+    const command: ReleasePromotionsCommand = {
+      orderId,
+      reason: `Pedido no creado (${reason})`,
+    };
+    await this.messenger.command(PROMOTION_COMMANDS.RELEASE, command, {
+      correlationId,
+    });
   }
 
   async getOrder(req: GetOrderRequest): Promise<RpcResult<Order>> {

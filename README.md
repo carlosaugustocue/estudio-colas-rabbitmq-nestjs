@@ -15,7 +15,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 2 | Catálogo e inventario | ✅ |
 | 3 | Pedido completo con saga y pagos | ✅ |
 | 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
-| 5 | Promociones | — |
+| 5 | Promociones y cupones | ✅ |
 | 6 | Push y email | — |
 | 7 | Observabilidad, tests e2e, hardening | — |
 
@@ -35,6 +35,7 @@ pnpm start:auth             # cada servicio en su propia terminal
 pnpm start:catalog
 pnpm start:inventory
 pnpm start:orders
+pnpm start:promotions
 pnpm start:payments
 pnpm start:gateway-simulator  # la pasarela de pagos "externa" (puerto 4000)
 pnpm start:gateway          # api-gateway
@@ -99,10 +100,10 @@ Eventos: catalog publica `book.created`, `book.updated`, `book.price-changed`, `
 
 | Método y ruta | Acceso | Qué hace |
 |---|---|---|
-| `GET /api/cart` | con sesión | Carrito con precios y total |
+| `GET /api/cart?coupon=` | con sesión | Carrito con subtotal, descuentos y total; con `coupon` muestra cómo quedaría (no lo aparta) |
 | `PUT /api/cart/items/:bookId` | con sesión | `{ quantity }` de 0 a 10 (0 quita el libro); máximo 20 libros distintos |
 | `DELETE /api/cart` | con sesión | Vacía el carrito |
-| `POST /api/orders/checkout` | con sesión | `{ payment: { token, acceptanceToken?, personalDataAuthToken? } }` → **202** con el pedido `PENDING`; la saga sigue por colas |
+| `POST /api/orders/checkout` | con sesión | `{ payment: { token, acceptanceToken?, personalDataAuthToken? }, couponCode? }` → **202** con el pedido `PENDING`; la saga sigue por colas |
 | `GET /api/orders?page=&pageSize=` | con sesión | Tus pedidos (el ADMIN ve todos) |
 | `GET /api/orders/:id` | dueño o ADMIN | Pedido con líneas e historial de la saga; uno ajeno responde 404 |
 
@@ -118,7 +119,7 @@ Mensajes de la saga: orders envía los comandos `inventory.reserve`, `payment.ch
 |---|---|---|
 | `GET /api/payments/config` | público | Pasarela activa, llave pública, URL para tokenizar y, con Wompi, los términos que el cliente debe aceptar |
 | `POST /api/orders/:id/cancel` | dueño o ADMIN | Sin pagar: libera la reserva. Pagado: devuelve el dinero y las unidades vuelven a bodega |
-| `GET /api/admin/dead-letters` | ADMIN | Mensajes en la DLQ de cada cola de inventory, orders y payments |
+| `GET /api/admin/dead-letters` | ADMIN | Mensajes en la DLQ de cada cola de inventory, orders, promotions y payments |
 | `POST /api/admin/dead-letters/:servicio/replay` | ADMIN | `{ queue, limit }`: devuelve hasta 100 mensajes de la DLQ a su cola |
 
 ### Elegir la pasarela de pagos
@@ -140,6 +141,37 @@ STRIPE_WEBHOOK_SECRET=whsec_…
 Las llaves se sacan del panel de cada pasarela (cuenta de pruebas gratuita). Para recibir sus webhooks en tu máquina hace falta exponer `http://localhost:3005/webhooks/<pasarela>` con un túnel (por ejemplo `stripe listen --forward-to localhost:3005/webhooks/stripe`, o ngrok para Wompi) y registrar esa URL en su panel.
 
 `./scripts/smoke-failures.sh` prueba los fallos con el simulador: reintentos con espera, webhook perdido rescatado por la conciliación, cancelación con devolución, devolución fallida, DLQ y plazo de pago vencido. Arranca orders y payments con `ORDERS_PAYMENT_TIMEOUT_SECONDS=60 PAYMENTS_RECONCILE_AFTER_SECONDS=10` para no esperar 15 minutos.
+
+## API (fase 5)
+
+| Método y ruta | Acceso | Qué hace |
+|---|---|---|
+| `POST /api/promotions` | ADMIN | Crea una promoción automática o un cupón (con `code`) |
+| `GET /api/promotions?page=&pageSize=` | ADMIN | Lista con sus usos apartados y consumidos |
+| `GET /api/promotions/:id` | ADMIN | Una promoción |
+| `PUT /api/promotions/:id` | ADMIN | `{ version, definition }`: reemplaza la definición; con una versión vieja responde 409 |
+| `POST /api/promotions/:id/active` | ADMIN | `{ active }`: activa o desactiva sin borrar |
+
+Una promoción (`definition`):
+
+```json
+{
+  "name": "Bienvenida",
+  "code": "BIENVENIDO10",
+  "rule": { "kind": "PERCENT", "percent": 10, "maxDiscountCents": 2000000 },
+  "scope": { "categories": ["novela"], "bookIds": [] },
+  "minSubtotalCents": 0,
+  "stackable": false,
+  "startsAt": "2026-01-01T00:00:00Z",
+  "endsAt": "2026-12-31T23:59:59Z",
+  "maxUses": null,
+  "maxUsesPerCustomer": 1
+}
+```
+
+Reglas: `PERCENT` (con tope opcional), `FIXED_AMOUNT` (`amountCents`) y `BUY_X_PAY_Y` (`buy`, `pay`: en cada grupo, las unidades más baratas salen gratis). Sin `code` se aplica sola; sin `scope` aplica a todo el pedido. Las no acumulables van solas; el sistema elige la combinación que más le conviene al cliente.
+
+`./scripts/smoke-promotions.sh` prueba promociones automáticas y cupones de punta a punta: acumulación, "lleva 3, paga 2", el cobro con descuento, límites por cliente y totales, y la devolución del uso cuando el pago falla o el pedido se cancela.
 
 ## Comandos
 
@@ -210,3 +242,11 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **El email del cobro sale del token de sesión**, no del cuerpo de la petición.
 - **DLQ solo para ADMIN**, revisado también en cada servicio; solo se pueden reenviar mensajes de las colas propias del servicio.
 - **Devolución automática** de cualquier cobro que llegue para un pedido ya cerrado: el cliente nunca paga por algo que no recibe.
+
+## Seguridad de la fase 5
+
+- **Solo ADMIN gestiona promociones**, comprobado en el gateway y otra vez en promotions.
+- **El descuento lo calcula el servidor**: el cliente solo envía el código del cupón; nunca un monto ni un porcentaje.
+- **Límites de uso sin carreras**: al apartar un uso se bloquean las filas de la promoción y se vuelve a contar en la misma transacción; dos compras simultáneas no pueden llevarse el último uso.
+- **Lo que se ve es lo que se cobra**: el pedido guarda el descuento calculado sobre esas mismas líneas; si el carrito cambió mientras tanto, la compra se rechaza. Si promotions no responde, no se vende (503) en lugar de cobrar otro total.
+- **Un pedido nunca queda gratis**: el descuento se recorta para que el total no baje de 1.000 COP.

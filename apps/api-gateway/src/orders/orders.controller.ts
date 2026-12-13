@@ -15,6 +15,7 @@ import {
   MAX_UNITS_PER_LINE,
   ORDERS_RPC,
   paginationSchema,
+  couponCodeSchema,
   paymentMethodSchema,
   type AccessTokenClaims,
   type Cart,
@@ -38,7 +39,15 @@ const cartItemBodySchema = z.object({
  * manda el token (más, con Wompi, los tokens de aceptación de sus términos).
  * El email sale del token de sesión, no del cuerpo: nadie cobra a nombre de otro.
  */
-const checkoutBodySchema = z.object({ payment: paymentMethodSchema });
+const checkoutBodySchema = z.object({
+  payment: paymentMethodSchema,
+  couponCode: couponCodeSchema.nullable().default(null),
+});
+
+/** ?coupon=CODIGO muestra cómo quedaría el carrito con ese cupón (no lo aparta). */
+const cartQuerySchema = z.object({
+  coupon: couponCodeSchema.optional(),
+});
 
 /** Carrito del usuario autenticado (cualquier rol). */
 @Controller('cart')
@@ -48,11 +57,12 @@ export class CartController {
   @Get()
   get(
     @CurrentUser() user: AccessTokenClaims,
+    @Query({ schema: cartQuerySchema }) query: z.infer<typeof cartQuerySchema>,
     @CorrelationId() correlationId?: string,
   ): Promise<Cart> {
     return this.rpc.call(
       ORDERS_RPC.GET_CART,
-      { actor: actorOf(user) },
+      { actor: actorOf(user), couponCode: query.coupon ?? null },
       correlationId,
     );
   }
@@ -108,6 +118,7 @@ export class OrdersController {
         actor: actorOf(user),
         customerEmail: user.email,
         payment: body.payment,
+        couponCode: body.couponCode,
       },
       correlationId,
     );

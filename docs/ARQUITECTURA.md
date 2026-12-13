@@ -158,9 +158,11 @@ La devolución del dinero no es un estado del pedido: queda en el historial
 - Cupón de código (`BIENVENIDO10`) con usos totales y por cliente.
 - Descuento por categoría ("20% en ciencia ficción") con fecha de inicio y fin.
 - 3x2 o 2x1 en libros seleccionados.
-- Envío gratis desde cierto monto.
+- Envío gratis desde cierto monto: llega con los envíos (fase 8), porque hoy no hay costo de envío que descontar.
 - Reglas de combinación (qué promociones se acumulan y cuáles no).
 - El uso del cupón se **reserva** en el checkout y solo se **consume** con `order.confirmed`; si el pago falla, se libera.
+
+Detalles de la implementación en [§13](#13-decisiones-de-la-fase-5).
 
 ---
 
@@ -227,7 +229,7 @@ estudio-colas-rabbitmq-nestjs/
 | **2. Catálogo e inventario** | CRUD de libros, stock por bodega, kardex, eventos `book.*` y `stock.low` | `scripts/smoke-catalog.sh`: evento → inventario, concurrencia, duplicados, desorden, DLQ |
 | **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | `scripts/smoke-checkout.sh`: compra aprobada, pago rechazado con compensación, sin stock, webhook duplicado |
 | **4. Fallos de pago** | Pasarelas reales (Wompi, Stripe) con Strategy/Adapter, reintentos con espera, circuit breaker, conciliación, expiración, cancelación y reembolsos, DLQ administrable | `scripts/smoke-failures.sh`: cada tarjeta de fallo, plazo vencido, cancelación con devolución, DLQ |
-| **5. Promociones** | Cupones y reglas, RPC desde orders | Checkout con descuento |
+| **5. Promociones** | Promociones automáticas y cupones, combinación, límites de uso, RPC desde orders y coreografía con `order.*` | `scripts/smoke-promotions.sh`: descuentos acumulados, 3x2, cobro con descuento, límites, devolución de usos |
 | **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
 | **7. Producción** | Outbox completo, tracing, métricas, tests e2e, hardening | Traza de un pedido en Jaeger |
 
@@ -294,7 +296,7 @@ estudio-colas-rabbitmq-nestjs/
 
 ### DLQ administrable
 
-- Cada servicio con consumidores atiende el RPC `<servicio>.dead-letters` (solo él puede leer sus colas). El gateway expone `GET /api/admin/dead-letters` (cuántos mensajes hay en cada DLQ de inventory, orders y payments) y `POST /api/admin/dead-letters/:servicio/replay` (devuelve hasta 100 mensajes a su cola original), solo para ADMIN.
+- Cada servicio con consumidores atiende el RPC `<servicio>.dead-letters` (solo él puede leer sus colas). El gateway expone `GET /api/admin/dead-letters` (cuántos mensajes hay en cada DLQ de inventory, orders, promotions y payments) y `POST /api/admin/dead-letters/:servicio/replay` (devuelve hasta 100 mensajes a su cola original), solo para ADMIN.
 
 ### Lo que aprendió la prueba real
 
@@ -304,3 +306,40 @@ estudio-colas-rabbitmq-nestjs/
 
 - La conciliación no puede rescatar un cobro de Wompi cuyo id nunca se recibió (Wompi no busca por referencia); queda en `PROCESSING` y lo resuelve el webhook o una revisión manual.
 - La devolución parcial no existe: siempre se devuelve el pago completo.
+
+---
+
+## 13. Decisiones de la fase 5
+
+### Dos patrones a la vez: RPC para calcular, coreografía para el ciclo de vida
+
+- **RPC (orders → promotions)**: el carrito y el checkout necesitan la respuesta al momento, así que orders pregunta por `promotions.quote` (ver el carrito) y `promotions.reserve` (comprar). Timeout de 3 s.
+- **Coreografía (orders → eventos → promotions)**: lo que pasa después no necesita respuesta. promotions escucha `order.confirmed` (el uso apartado se consume), `order.rejected`, `order.payment-failed` y `order.expired` (se devuelve) y `order.cancelled` (se devuelve aunque ya estuviera consumido, porque hubo devolución). orders no sabe que promotions escucha: no hay comandos nuevos en la saga.
+- Cada transición de un uso es condicional (solo desde ciertos estados), así que repetir un evento no cambia nada. En particular, un `order.confirmed` que llegue tarde no vuelve a consumir un uso ya devuelto.
+
+### Lo que se ve es lo que se cobra
+
+- En el checkout, orders genera el id del pedido, pide a promotions que calcule y aparte los usos **para ese id**, y luego crea el pedido en una transacción que comprueba que el carrito siga siendo el mismo que se cotizó. Si cambió, no se crea el pedido y se envía `promotions.release`.
+- Si promotions no responde, el checkout responde 503: se prefirió no vender antes que cobrar un total distinto del que el cliente vio. El carrito sí se muestra a precio lleno, marcado con `pricingAvailable: false`.
+- Si orders cae entre apartar y crear el pedido, ningún evento llegará. Un job (cada 5 min, en una sola instancia) libera los usos apartados hace más de `PROMOTIONS_RESERVATION_TTL_SECONDS` (1 h por defecto, más que el plazo de pago de 15 min).
+
+### El motor de precios
+
+- Funciones puras (`apps/promotions/src/domain/pricing.ts`), sin base de datos: se prueban todas las reglas en aislamiento.
+- Combinación: cada promoción no acumulable se evalúa sola; las acumulables se aplican juntas, una tras otra sobre lo que dejó la anterior (por unidad → porcentaje → monto fijo). Gana la opción que más descuenta. Si el cupón del cliente pierde contra una automática mejor, se le dice (`NOT_BEST`).
+- Todo en centavos enteros. Los descuentos se reparten entre las líneas en proporción, y lo que sobra al redondear va a las de mayor fracción.
+- Un pedido nunca baja de `MIN_PAYABLE_CENTS` (1.000 COP): las pasarelas no cobran montos simbólicos.
+
+### Límites de uso
+
+- Un uso cuenta mientras esté `RESERVED` o `CONSUMED`. Al apartar, promotions bloquea las filas de las promociones (`SELECT … FOR UPDATE`, en orden por id para evitar deadlocks) y vuelve a contar dentro de la transacción. Si otro pedido se llevó el último uso, recalcula sin esa promoción; si era el cupón del cliente, la compra se detiene con su mensaje.
+- Pedir dos veces la reserva del mismo pedido no aparta otro uso (índice único promoción + pedido).
+
+### Categorías
+
+- promotions guarda su propia copia de las categorías de cada libro desde los eventos `book.*` (tercera cola enlazada a los mismos eventos, con inventory y orders). orders no necesita saber de categorías.
+
+### Pendiente
+
+- Los libros creados antes de que existiera promotions no están en su copia hasta que catalog los vuelva a publicar (al editarlos). Haría falta un mecanismo para reenviar el catálogo completo.
+- Envío gratis: con los envíos (fase 8).

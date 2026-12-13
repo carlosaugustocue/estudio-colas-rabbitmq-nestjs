@@ -90,12 +90,8 @@
           "name": "cart_items_book_id_books_book_id_fk",
           "tableFrom": "cart_items",
           "tableTo": "books",
-          "columnsFrom": [
-            "book_id"
-          ],
-          "columnsTo": [
-            "book_id"
-          ],
+          "columnsFrom": ["book_id"],
+          "columnsTo": ["book_id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -103,10 +99,7 @@
       "compositePrimaryKeys": {
         "cart_items_customer_id_book_id_pk": {
           "name": "cart_items_customer_id_book_id_pk",
-          "columns": [
-            "customer_id",
-            "book_id"
-          ]
+          "columns": ["customer_id", "book_id"]
         }
       },
       "uniqueConstraints": {},
@@ -205,12 +198,8 @@
           "name": "order_history_order_id_orders_id_fk",
           "tableFrom": "order_history",
           "tableTo": "orders",
-          "columnsFrom": [
-            "order_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["order_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -262,12 +251,8 @@
           "name": "order_lines_order_id_orders_id_fk",
           "tableFrom": "order_lines",
           "tableTo": "orders",
-          "columnsFrom": [
-            "order_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["order_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -275,10 +260,7 @@
       "compositePrimaryKeys": {
         "order_lines_order_id_book_id_pk": {
           "name": "order_lines_order_id_book_id_pk",
-          "columns": [
-            "order_id",
-            "book_id"
-          ]
+          "columns": ["order_id", "book_id"]
         }
       },
       "uniqueConstraints": {},

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -22,6 +21,7 @@ import {
   type TransitionOutcome,
   type TransitionRequest,
 } from '../../domain/ports.js';
+import { sameLines } from '../../domain/same-lines.js';
 import * as schema from './schema.js';
 
 const { books, cartItems, orderHistory, orderLines, orders } = schema;
@@ -35,7 +35,11 @@ const toSummary = (row: OrderRow): OrderSummary => ({
   id: row.id,
   customerId: row.customerId,
   status: row.status,
+  subtotalCents: row.subtotalCents,
+  discountCents: row.discountCents,
   totalCents: row.totalCents,
+  discounts: row.discounts,
+  couponCode: row.couponCode,
   currency: row.currency,
   failureReason: row.failureReason,
   createdAt: row.createdAt.toISOString(),
@@ -146,12 +150,21 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       if (inactive.length > 0) {
         return { kind: 'unavailable', titles: inactive.map((b) => b.title) };
       }
+      // Los descuentos se calcularon sobre `quotedLines`: si el carrito ya no
+      // es el mismo (otra pestaña agregó un libro, cambió un precio), no valen.
+      if (!sameLines(lines, newOrder.quotedLines)) {
+        return { kind: 'cart-changed' };
+      }
 
-      const id = randomUUID();
+      const id = newOrder.id;
       await tx.insert(orders).values({
         id,
         customerId: newOrder.customerId,
-        totalCents: lines.reduce((sum, l) => sum + l.lineTotalCents, 0),
+        subtotalCents: newOrder.pricing.subtotalCents,
+        discountCents: newOrder.pricing.discountCents,
+        discounts: newOrder.pricing.discounts,
+        couponCode: newOrder.couponCode,
+        totalCents: newOrder.pricing.totalCents,
         currency: STORE_CURRENCY,
         customerEmail: newOrder.customerEmail,
         paymentMethod: newOrder.paymentMethod,

@@ -8,6 +8,9 @@ import type {
   Page,
   Pagination,
   PaymentMethod,
+  Quote,
+  QuoteRequest,
+  ReservePromotionsRequest,
 } from '@bookstore/contracts';
 
 /** Moneda única de la tienda (la multimoneda queda fuera del alcance del proyecto). */
@@ -25,16 +28,41 @@ export type SetCartItemOutcome =
   'ok' | 'book-not-found' | 'book-inactive' | 'too-many-lines';
 
 export interface NewOrder {
+  id: string;
   customerId: string;
   customerEmail: string;
   paymentMethod: PaymentMethod;
   correlationId: string | null;
+  /** Descuentos ya calculados (y apartados) por promotions para estas líneas. */
+  pricing: Quote;
+  couponCode: string | null;
+  /** Las líneas que se cotizaron: si el carrito cambió desde entonces, no se crea. */
+  quotedLines: readonly CartLine[];
 }
 
 export type CreateOrderOutcome =
   | { kind: 'created'; order: Order }
   | { kind: 'empty-cart' }
-  | { kind: 'unavailable'; titles: string[] };
+  | { kind: 'unavailable'; titles: string[] }
+  /** El carrito cambió entre la cotización y la compra (otra pestaña, otro dispositivo). */
+  | { kind: 'cart-changed' };
+
+/**
+ * Resultado de pedirle algo a promotions:
+ * - ok: el cálculo (y, al reservar, los usos ya apartados).
+ * - rejected: promotions dijo que no (ej. el cupón se agotó); el mensaje es para el cliente.
+ * - unavailable: no respondió a tiempo.
+ */
+export type PricingOutcome =
+  | { kind: 'ok'; quote: Quote }
+  | { kind: 'rejected'; message: string }
+  | { kind: 'unavailable' };
+
+/** Lo que orders necesita de promotions (RPC). */
+export interface PromotionsPricing {
+  quote(request: QuoteRequest): Promise<PricingOutcome>;
+  reserve(request: ReservePromotionsRequest): Promise<PricingOutcome>;
+}
 
 /** Lo que la saga necesita saber del pedido para enviar el siguiente comando. */
 export interface SagaOrder {
@@ -117,4 +145,5 @@ export interface SagaMessenger {
 export const ORDERS_PORTS = {
   REPOSITORY: Symbol('OrdersRepository'),
   MESSENGER: Symbol('SagaMessenger'),
+  PROMOTIONS: Symbol('PromotionsPricing'),
 } as const;
