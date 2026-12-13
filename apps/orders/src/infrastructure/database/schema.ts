@@ -16,11 +16,38 @@ import {
 } from 'drizzle-orm/pg-core';
 import {
   ORDER_STATUSES,
+  SHIPPING_ZONES,
   type AppliedDiscount,
   type PaymentMethod,
+  type ShippingAddress,
 } from '@bookstore/contracts';
 
 export const orderStatusEnum = pgEnum('order_status', ORDER_STATUSES);
+export const shippingZoneEnum = pgEnum('shipping_zone', SHIPPING_ZONES);
+
+/** Libreta de direcciones del cliente. El pedido guarda una copia, no una referencia. */
+export const customerAddresses = pgTable(
+  'customer_addresses',
+  {
+    id: uuid('id').primaryKey(),
+    customerId: uuid('customer_id').notNull(),
+    recipientName: text('recipient_name').notNull(),
+    phone: text('phone').notNull(),
+    line1: text('line1').notNull(),
+    line2: text('line2'),
+    city: text('city').notNull(),
+    department: text('department').notNull(),
+    postalCode: text('postal_code'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index('customer_addresses_customer_idx').on(t.customerId)],
+);
 
 /**
  * Copia local de los libros, alimentada por los eventos book.* de catalog
@@ -72,6 +99,19 @@ export const orders = pgTable(
       .notNull()
       .default([]),
     couponCode: text('coupon_code'),
+    /** Envío según la zona de la dirección, y su descuento (envío gratis). */
+    shippingCents: integer('shipping_cents').notNull().default(0),
+    shippingDiscountCents: integer('shipping_discount_cents')
+      .notNull()
+      .default(0),
+    shippingDiscount: jsonb('shipping_discount').$type<AppliedDiscount>(),
+    /** Copia de la dirección al comprar (null en pedidos de antes de la fase 8). */
+    shippingAddress: jsonb('shipping_address').$type<ShippingAddress>(),
+    shippingZone: shippingZoneEnum('shipping_zone'),
+    carrier: text('carrier'),
+    trackingNumber: text('tracking_number'),
+    shippedAt: timestamp('shipped_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
     totalCents: integer('total_cents').notNull(),
     currency: text('currency').notNull(),
     /** Para notificar al cliente y porque algunas pasarelas (Wompi) lo exigen. */
@@ -89,10 +129,16 @@ export const orders = pgTable(
   },
   (t) => [
     index('orders_customer_created_idx').on(t.customerId, t.createdAt),
+    /** La cola de despacho de bodega: pedidos por estado, los más viejos primero. */
+    index('orders_status_created_idx').on(t.status, t.createdAt),
     check('orders_total_positive', sql`${t.totalCents} > 0`),
     check(
       'orders_total_matches',
-      sql`${t.totalCents} = ${t.subtotalCents} - ${t.discountCents}`,
+      sql`${t.totalCents} = ${t.subtotalCents} - ${t.discountCents} + ${t.shippingCents} - ${t.shippingDiscountCents}`,
+    ),
+    check(
+      'orders_shipping_discount_fits',
+      sql`${t.shippingDiscountCents} between 0 and ${t.shippingCents}`,
     ),
   ],
 );

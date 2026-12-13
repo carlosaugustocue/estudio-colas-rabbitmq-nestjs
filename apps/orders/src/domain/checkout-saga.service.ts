@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   INVENTORY_COMMANDS,
   ORDER_EVENTS,
+  PAID_STATUSES,
   PAYMENT_COMMANDS,
   type ChargePaymentCommand,
   type MessageMetadata,
@@ -174,6 +175,14 @@ export class CheckoutSagaService {
         clearPaymentMethod: true,
       });
       if (!moved(confirmed)) {
+        if (
+          confirmed.kind === 'ignored' &&
+          (PAID_STATUSES as readonly OrderStatus[]).includes(confirmed.current)
+        ) {
+          // El mismo pago repetido (RabbitMQ reentrega) con el pedido ya en
+          // bodega o despachado: ya está cobrado, no hay nada que devolver.
+          return this.skip('payment.succeeded', event.orderId, confirmed);
+        }
         if (confirmed.kind === 'ignored') {
           // Cobró, pero el pedido ya no lo esperaba (venció, se canceló, se dio por fallido).
           const refund: RefundPaymentCommand = {

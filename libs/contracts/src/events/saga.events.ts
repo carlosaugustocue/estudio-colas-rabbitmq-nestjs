@@ -25,6 +25,10 @@ export const ORDER_EVENTS = {
   PAYMENT_FAILED: 'order.payment-failed',
   EXPIRED: 'order.expired',
   CANCELLED: 'order.cancelled',
+  /** Fase 8: lo que pasa después del pago, cuando bodega despacha. */
+  PREPARING: 'order.preparing',
+  SHIPPED: 'order.shipped',
+  DELIVERED: 'order.delivered',
 } as const;
 
 export const stockReservedSchema = z.object({
@@ -80,6 +84,11 @@ export const orderEventSchema = z.object({
   reason: z.string().nullable(),
   /** Para avisarle al cliente por correo (fase 6). Opcional: eventos viejos no lo traen. */
   customerEmail: z.email().nullable().optional(),
+  /** Transportadora y guía, en order.shipped y order.delivered (fase 8). */
+  shipment: z
+    .object({ carrier: z.string(), trackingNumber: z.string() })
+    .nullable()
+    .optional(),
 });
 
 export type StockReservedPayload = z.infer<typeof stockReservedSchema>;

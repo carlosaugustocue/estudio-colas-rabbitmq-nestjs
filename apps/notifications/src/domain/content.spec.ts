@@ -76,6 +76,20 @@ describe('contenido de los avisos', () => {
     expect(orderUpdate('order.otra-cosa', order())).toBeNull();
   });
 
+  it('el aviso de despacho lleva transportadora y guía, por push y por correo', () => {
+    const content = orderUpdate(ORDER_EVENTS.SHIPPED, {
+      ...order(),
+      shipment: { carrier: 'Servientrega', trackingNumber: 'SV-123456' },
+    });
+    expect(content).toMatchObject({
+      type: 'ORDER_SHIPPED',
+      body: expect.stringContaining('Servientrega. Número de guía: SV-123456'),
+      email: { subject: expect.stringContaining('Tu pedido va en camino') },
+    });
+    // "Preparando" solo va por push: no hace falta un correo por cada paso.
+    expect(orderUpdate(ORDER_EVENTS.PREPARING, order())?.email).toBeNull();
+  });
+
   it('stock bajo: a ADMIN y WAREHOUSE; correo solo si hay buzón de operación', () => {
     const payload = {
       bookId: '00000000-0000-4000-8000-0000000000b1',

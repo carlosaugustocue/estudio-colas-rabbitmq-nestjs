@@ -20,6 +20,11 @@ PASS='Lector2026xY'
 FAILS=0
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
+  curl -s -X POST -H "authorization: Bearer $1" -H 'content-type: application/json' "$API/addresses" \
+    -d "{\"recipientName\":\"Lectora de Prueba\",\"phone\":\"3001234567\",\"line1\":\"Calle 10 # 20-30\",\"city\":\"${2:-Medellín}\",\"department\":\"Antioquia\"}" \
+    | json "d['id']"
+}
 sql() { # sql <servicio> <consulta>
   local upper; upper=$(echo "$1" | tr '[:lower:]' '[:upper:]')
   local var="${upper}_DB_PASSWORD"
@@ -100,7 +105,7 @@ buy() {
   local token; token=$(tokenize "$3")
   check "checkout con la tarjeta …${3: -4} → 202 (la respuesta no espera al pago)" 202 \
     -X POST -H "authorization: Bearer $CUSTOMER" -H 'content-type: application/json' \
-    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$token\"}}"
+    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$token\"},\"addressId\":\"$ADDRESS\"}"
   expect_eq "el pedido nace PENDING" "$(echo "$BODY" | json "d['status']")" PENDING
   LAST_ORDER=$(echo "$BODY" | json "d['id']")
 }
@@ -112,6 +117,7 @@ ADMIN=$(echo "$BODY" | json "d['accessToken']")
 check "registro de una clienta" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"lectora.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Lectora\"}"
 CUSTOMER=$(echo "$BODY" | json "d['accessToken']")
+ADDRESS=$(new_address "$CUSTOMER")
 check "registro de otro cliente" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"otro.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Otro\"}"
 OTHER=$(echo "$BODY" | json "d['accessToken']")
@@ -133,7 +139,7 @@ check "token de pago inventado con formato inválido → 400" 400 -X POST -H "au
   -H 'content-type: application/json' "$API/orders/checkout" -d '{"payment":{"token":"4242424242424242"}}'
 check "vaciar el carrito" 200 -X DELETE -H "authorization: Bearer $CUSTOMER" "$API/cart"
 check "checkout con el carrito vacío → 409" 409 -X POST -H "authorization: Bearer $CUSTOMER" -H 'content-type: application/json' \
-  "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize 4242424242424242)\"}}"
+  "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize 4242424242424242)\"},\"addressId\":\"$ADDRESS\"}"
 
 echo "Pasarela: la tarjeta nunca entra a nuestro sistema"
 check "tarjeta con un dígito mal escrito (Luhn) → 400 en la pasarela" 400 -X POST -H 'content-type: application/json' \

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Actor, MessageMetadata, Order } from '@bookstore/contracts';
 import { CheckoutSagaService } from './checkout-saga.service.js';
 import { OrdersService } from './orders.service.js';
+import type { ShippingRates } from './shipping.js';
 import {
   FakePromotions,
   InMemoryOrders,
@@ -14,12 +15,32 @@ const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
 const admin: Actor = { id: randomUUID(), role: 'ADMIN' };
 const TOKEN = 'tok_abcdefghijklmnop1234';
 const EMAIL = 'lectora@libros.co';
+/** Cada cliente de prueba tiene guardada una dirección con este id (ver setup). */
+const ADDRESS_ID = randomUUID();
+const ADDRESS = {
+  recipientName: 'Ana Lectora',
+  phone: '3001234567',
+  line1: 'Calle 10 # 20-30',
+  line2: null,
+  city: 'Medellín',
+  department: 'Antioquia',
+  postalCode: null,
+  notes: null,
+};
 const checkoutBy = (actor: Actor) => ({
   actor,
   customerEmail: EMAIL,
   payment: { token: TOKEN },
   couponCode: null,
+  addressId: ADDRESS_ID,
 });
+
+/** Sin costo de envío: los tests que no son de envíos miran solo libros y descuentos. */
+const FREE_RATES: ShippingRates = {
+  originCity: 'Bogotá',
+  localCents: 0,
+  nationalCents: 0,
+};
 
 const meta = (messageId: string): MessageMetadata => ({
   messageId,
@@ -29,7 +50,7 @@ const meta = (messageId: string): MessageMetadata => ({
   schemaVersion: 1,
 });
 
-async function setup() {
+async function setup(rates: ShippingRates = FREE_RATES) {
   const repo = new InMemoryOrders();
   const messenger = new RecordingMessenger();
   const promotions = new FakePromotions();
@@ -38,7 +59,14 @@ async function setup() {
     messenger,
     promotions,
     passthroughUnitOfWork,
+    rates,
   );
+  const now = new Date().toISOString();
+  for (const actor of [customer, otherCustomer, admin]) {
+    repo.addresses.set(actor.id, [
+      { ...ADDRESS, id: ADDRESS_ID, createdAt: now, updatedAt: now },
+    ]);
+  }
   const saga = new CheckoutSagaService(repo, messenger, passthroughUnitOfWork);
   const bookId = randomUUID();
   await repo.applyBookSnapshot({
@@ -355,6 +383,7 @@ describe('cobro con el medio de pago del cliente', () => {
       customerEmail: EMAIL,
       payment,
       couponCode: null,
+      addressId: ADDRESS_ID,
     });
     if (!placed.ok) throw new Error('checkout');
     s.messenger.sent.length = 0;
@@ -547,6 +576,7 @@ describe('descuentos (promotions)', () => {
     const cart = await s.orders.getCart({
       actor: customer,
       couponCode: 'DIEZ',
+      addressId: null,
     });
     expect(cart).toMatchObject({
       ok: true,
@@ -564,7 +594,11 @@ describe('descuentos (promotions)', () => {
     const s = await setup();
     await addTwo(s);
     s.promotions.next = 'unavailable';
-    const cart = await s.orders.getCart({ actor: customer, couponCode: null });
+    const cart = await s.orders.getCart({
+      actor: customer,
+      couponCode: null,
+      addressId: null,
+    });
     expect(cart).toMatchObject({
       ok: true,
       data: {

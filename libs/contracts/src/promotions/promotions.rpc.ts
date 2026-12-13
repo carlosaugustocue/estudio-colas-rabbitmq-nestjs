@@ -51,6 +51,11 @@ export const promotionRuleSchema = z.discriminatedUnion('kind', [
     buy: z.number().int().min(2).max(10),
     pay: z.number().int().min(1).max(9),
   }),
+  /**
+   * Envío gratis. No compite con las de los libros: descuenta el envío y se
+   * suma a ellas. Con `minSubtotalCents` es el clásico "envío gratis desde X".
+   */
+  z.object({ kind: z.literal('FREE_SHIPPING') }),
 ]);
 export type PromotionRule = z.infer<typeof promotionRuleSchema>;
 
@@ -158,6 +163,8 @@ export const quoteRequestSchema = z.object({
   customerId: z.uuid(),
   couponCode: couponCodeSchema.nullable().default(null),
   lines: z.array(pricedLineSchema).min(1).max(MAX_CART_LINES),
+  /** Costo del envío; null si el cliente aún no eligió dirección. */
+  shippingCents: z.number().int().min(0).nullable().default(null),
 });
 export type QuoteRequest = z.infer<typeof quoteRequestSchema>;
 
@@ -181,6 +188,8 @@ export interface AppliedDiscount {
   name: string;
   code: string | null;
   amountCents: number;
+  /** Sobre qué descuenta. Sin el campo (datos de antes de la fase 8): los libros. */
+  appliesTo?: 'ITEMS' | 'SHIPPING';
 }
 
 /**
@@ -209,7 +218,12 @@ export interface CouponResult {
 
 export interface Quote {
   subtotalCents: number;
+  /** Descuento sobre los libros (`discounts`). */
   discountCents: number;
+  shippingCents: number | null;
+  shippingDiscountCents: number;
+  shippingDiscount: AppliedDiscount | null;
+  /** subtotal - descuento + envío - descuento del envío. */
   totalCents: number;
   discounts: AppliedDiscount[];
   coupon: CouponResult | null;

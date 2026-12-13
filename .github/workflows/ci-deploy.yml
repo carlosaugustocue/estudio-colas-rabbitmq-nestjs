@@ -54,7 +54,7 @@ jobs:
       # smoke-identity.sh usa amqplib para hacerse pasar por un servicio.
       - run: pnpm install --frozen-lockfile
       # Secretos y llaves de un solo uso: se generan aquí y mueren con el runner.
-      - name: Sistema completo y los 8 scripts de prueba
+      - name: Sistema completo y los scripts de prueba
         run: ./scripts/e2e.sh
       - name: Resultados
         if: always()

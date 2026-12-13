@@ -1,5 +1,17 @@
 import { Module } from '@nestjs/common';
-import { CartController, OrdersController } from './orders.controller.js';
+import {
+  AddressesController,
+  CartController,
+  FulfillmentController,
+  OrdersController,
+} from './orders.controller.js';
 
-@Module({ controllers: [CartController, OrdersController] })
+@Module({
+  controllers: [
+    CartController,
+    OrdersController,
+    AddressesController,
+    FulfillmentController,
+  ],
+})
 export class OrdersGatewayModule {}

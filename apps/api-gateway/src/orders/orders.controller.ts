@@ -13,18 +13,21 @@ import {
 import { z } from 'zod';
 import {
   MAX_UNITS_PER_LINE,
+  ORDER_STATUSES,
   ORDERS_RPC,
+  fulfillmentActionSchema,
   paginationSchema,
+  shippingAddressSchema,
   couponCodeSchema,
   paymentMethodSchema,
   type AccessTokenClaims,
+  type Address,
   type Cart,
   type Order,
   type OrderSummary,
   type Page,
-  type Pagination,
 } from '@bookstore/contracts';
-import { CorrelationId, CurrentUser } from '../auth/decorators.js';
+import { CorrelationId, CurrentUser, Roles } from '../auth/decorators.js';
 import { actorOf } from '../catalog/books.controller.js';
 import { RpcClient } from '../rpc/rpc-client.js';
 
@@ -42,11 +45,21 @@ const cartItemBodySchema = z.object({
 const checkoutBodySchema = z.object({
   payment: paymentMethodSchema,
   couponCode: couponCodeSchema.nullable().default(null),
+  /** Una de tus direcciones (GET /addresses). */
+  addressId: z.uuid(),
 });
 
-/** ?coupon=CODIGO muestra cómo quedaría el carrito con ese cupón (no lo aparta). */
+/**
+ * ?coupon=CODIGO muestra cómo quedaría el carrito con ese cupón (no lo aparta).
+ * ?addressId= suma el envío a esa dirección.
+ */
 const cartQuerySchema = z.object({
   coupon: couponCodeSchema.optional(),
+  addressId: z.uuid().optional(),
+});
+
+const listOrdersQuerySchema = paginationSchema.extend({
+  status: z.enum(ORDER_STATUSES).optional(),
 });
 
 /** Carrito del usuario autenticado (cualquier rol). */
@@ -62,7 +75,11 @@ export class CartController {
   ): Promise<Cart> {
     return this.rpc.call(
       ORDERS_RPC.GET_CART,
-      { actor: actorOf(user), couponCode: query.coupon ?? null },
+      {
+        actor: actorOf(user),
+        couponCode: query.coupon ?? null,
+        addressId: query.addressId ?? null,
+      },
       correlationId,
     );
   }
@@ -119,15 +136,18 @@ export class OrdersController {
         customerEmail: user.email,
         payment: body.payment,
         couponCode: body.couponCode,
+        addressId: body.addressId,
       },
       correlationId,
     );
   }
 
+  /** Los tuyos. ADMIN y WAREHOUSE ven todos; ?status=CONFIRMED es la cola de despacho. */
   @Get()
   list(
     @CurrentUser() user: AccessTokenClaims,
-    @Query({ schema: paginationSchema }) query: Pagination,
+    @Query({ schema: listOrdersQuerySchema })
+    query: z.infer<typeof listOrdersQuerySchema>,
     @CorrelationId() correlationId?: string,
   ): Promise<Page<OrderSummary>> {
     return this.rpc.call(
@@ -164,6 +184,123 @@ export class OrdersController {
     return this.rpc.call(
       ORDERS_RPC.CANCEL_ORDER,
       { actor: actorOf(user), orderId },
+      correlationId,
+    );
+  }
+}
+
+/** Tu libreta de direcciones de envío. */
+@Controller('addresses')
+export class AddressesController {
+  constructor(private readonly rpc: RpcClient) {}
+
+  @Get()
+  list(
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Address[]> {
+    return this.rpc.call(
+      ORDERS_RPC.LIST_ADDRESSES,
+      { actor: actorOf(user) },
+      correlationId,
+    );
+  }
+
+  @Post()
+  create(
+    @CurrentUser() user: AccessTokenClaims,
+    @Body({ schema: shippingAddressSchema })
+    address: z.infer<typeof shippingAddressSchema>,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Address> {
+    return this.rpc.call(
+      ORDERS_RPC.SAVE_ADDRESS,
+      { actor: actorOf(user), id: null, address },
+      correlationId,
+    );
+  }
+
+  /** Reemplaza la dirección. Los pedidos ya hechos conservan la que tenían. */
+  @Put(':id')
+  update(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) id: string,
+    @Body({ schema: shippingAddressSchema })
+    address: z.infer<typeof shippingAddressSchema>,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Address> {
+    return this.rpc.call(
+      ORDERS_RPC.SAVE_ADDRESS,
+      { actor: actorOf(user), id, address },
+      correlationId,
+    );
+  }
+
+  @Delete(':id')
+  remove(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) id: string,
+    @CorrelationId() correlationId?: string,
+  ): Promise<{ id: string }> {
+    return this.rpc.call(
+      ORDERS_RPC.DELETE_ADDRESS,
+      { actor: actorOf(user), id },
+      correlationId,
+    );
+  }
+}
+
+const shipBodySchema = fulfillmentActionSchema.options[1].omit({ kind: true });
+
+/**
+ * Despacho: bodega lleva el pedido pagado hasta el cliente.
+ * CONFIRMED → PREPARING → SHIPPED (con guía) → DELIVERED.
+ */
+@Controller('admin/orders')
+@Roles('ADMIN', 'WAREHOUSE')
+export class FulfillmentController {
+  constructor(private readonly rpc: RpcClient) {}
+
+  @Post(':id/prepare')
+  @HttpCode(HttpStatus.OK)
+  prepare(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) orderId: string,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.fulfill(user, orderId, { kind: 'PREPARE' }, correlationId);
+  }
+
+  @Post(':id/ship')
+  @HttpCode(HttpStatus.OK)
+  ship(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) orderId: string,
+    @Body({ schema: shipBodySchema }) body: z.infer<typeof shipBodySchema>,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.fulfill(user, orderId, { kind: 'SHIP', ...body }, correlationId);
+  }
+
+  @Post(':id/deliver')
+  @HttpCode(HttpStatus.OK)
+  deliver(
+    @CurrentUser() user: AccessTokenClaims,
+    @Param('id', uuidParam) orderId: string,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Order> {
+    return this.fulfill(user, orderId, { kind: 'DELIVER' }, correlationId);
+  }
+
+  private fulfill(
+    user: AccessTokenClaims,
+    orderId: string,
+    action: z.infer<typeof fulfillmentActionSchema>,
+    correlationId?: string,
+  ): Promise<Order> {
+    return this.rpc.call(
+      ORDERS_RPC.FULFILL_ORDER,
+      { actor: actorOf(user), orderId, action },
       correlationId,
     );
   }

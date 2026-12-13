@@ -127,7 +127,7 @@ Cliente        orders            promotions     inventory        payments      g
 ### Estados del pedido
 
 ```
-PENDING → STOCK_RESERVED → PAYMENT_PENDING → CONFIRMED → (SHIPPED → DELIVERED, fase 8)
+PENDING → STOCK_RESERVED → PAYMENT_PENDING → CONFIRMED → PREPARING → SHIPPED → DELIVERED (despacho: fase 8)
    │            │                 │              │
    ▼            ▼                 ▼              ▼
 REJECTED   EXPIRED / CANCELLED  PAYMENT_FAILED  CANCELLED (con devolución)
@@ -158,7 +158,7 @@ La devolución del dinero no es un estado del pedido: queda en el historial
 - Cupón de código (`BIENVENIDO10`) con usos totales y por cliente.
 - Descuento por categoría ("20% en ciencia ficción") con fecha de inicio y fin.
 - 3x2 o 2x1 en libros seleccionados.
-- Envío gratis desde cierto monto: llega con los envíos (fase 8), porque hoy no hay costo de envío que descontar.
+- Envío gratis desde cierto monto: regla `FREE_SHIPPING` (fase 8, sección 22).
 - Reglas de combinación (qué promociones se acumulan y cuáles no).
 - El uso del cupón se **reserva** en el checkout y solo se **consume** con `order.confirmed`; si el pago falla, se libera.
 
@@ -343,7 +343,7 @@ estudio-colas-rabbitmq-nestjs/
 ### Pendiente
 
 - Los libros creados antes de que existiera promotions no están en su copia hasta que catalog los vuelva a publicar (al editarlos). Haría falta un mecanismo para reenviar el catálogo completo.
-- Envío gratis: con los envíos (fase 8).
+- Envío gratis: regla `FREE_SHIPPING` (fase 8, sección 22).
 
 ---
 
@@ -547,7 +547,7 @@ Lo que no documenta todavía: las formas de las respuestas (los handlers devuelv
 
 ## 21. Fase 7: pruebas de punta a punta en CI
 
-Los 8 scripts `smoke-*.sh` (login y roles, catálogo, compra, fallos de pago, promociones, notificaciones, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
+Los scripts `smoke-*.sh` (login y roles, catálogo, compra, fallos de pago, promociones, notificaciones, envíos, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
 
 **`scripts/e2e.sh`** es lo mismo en local y en CI:
 1. Crea `.env` y las llaves JWT si no existen (en CI siempre: secretos de un solo uso que mueren con el runner).
@@ -559,4 +559,33 @@ Los 8 scripts `smoke-*.sh` (login y roles, catálogo, compra, fallos de pago, pr
 **Orden del workflow:** `Tipos, lint y tests` → `Punta a punta` → (solo en `main`) `Desplegar infraestructura` / `Desplegar servicio` → `Gateway sano`.
 
 **Costo:** unos 15 minutos por ejecución, sobre todo por las esperas entre scripts y la prueba de fallos de pago, que espera vencimientos reales. Los runners de GitHub son gratuitos en minutos limitados para repositorios privados; si se quedara corto, el primer recorte sería correr `e2e` solo en `main` y en pull requests, no en cada push a ramas.
+
+## 22. Fase 8: envíos y despacho
+
+**Direcciones.** Cada cliente guarda hasta 10 direcciones en `orders` (`/api/addresses`). La creación toma un bloqueo consultivo por cliente, así que dos peticiones simultáneas no pasan el límite. Nadie ve ni edita las direcciones de otro: responden 404, como si no existieran.
+
+**Costo.** `orders` calcula el envío con la ciudad de la dirección: `LOCAL` si es la ciudad de la bodega (`SHIPPING_ORIGIN_CITY`, sin importar tildes, mayúsculas ni "D.C.") y `NATIONAL` si no. Las tarifas salen de `SHIPPING_LOCAL_CENTS` y `SHIPPING_NATIONAL_CENTS`. El carrito solo suma envío si se pasa `?addressId=`; el checkout exige la dirección.
+
+**El pedido copia la dirección.** Se guarda una copia en el pedido, no una referencia: editar o borrar la dirección después no cambia a dónde va un pedido ya hecho.
+
+**Envío gratis.** Es una regla más de promociones (`FREE_SHIPPING`), con las mismas condiciones que las demás: monto mínimo, categorías o libros, vigencia, usos y cupón. Se evalúa aparte de los descuentos de libros y se suma a ellos: un pedido puede tener 10 % en libros y además envío gratis. Si hay varias que dan envío gratis se usa una sola, primero las automáticas, para no gastar un cupón cuando no hace falta. El cupón de envío gratis sin dirección no se rechaza: el carrito explica que hay que elegir una.
+
+`total = subtotal − descuento + envío − descuento de envío`, y la base de datos lo exige con un `CHECK`.
+
+**Despacho.** Lo hace bodega (rol `WAREHOUSE`) o un admin, con `/api/admin/orders/:id/{prepare,ship,deliver}`:
+
+```
+CONFIRMED → PREPARING → SHIPPED (transportadora + guía) → DELIVERED
+```
+
+- Cada paso es una transición condicional en la base de datos y publica su evento (`order.preparing`, `order.shipped` con la guía, `order.delivered`) en la misma transacción, por el Outbox. Repetir un paso responde igual y no anuncia dos veces.
+- Se puede despachar directo desde `CONFIRMED`; preparar es opcional.
+- Bodega ve todos los pedidos y filtra la cola de despacho con `GET /api/orders?status=CONFIRMED`, en orden de llegada.
+- **Cancelar:** el cliente o un admin pueden cancelar hasta `PREPARING`, con devolución. Despachado ya no se cancela. Bodega no cancela.
+
+**Avisos.** `notifications` ya escuchaba todos los `order.*`, así que solo se añadieron los textos: "preparando" va solo por push; "va en camino" (con transportadora y guía) y "entregado" también por correo.
+
+**Un fallo que apareció al añadir estados.** Antes, un `payment.succeeded` repetido para un pedido que ya no estaba en `PAYMENT_PENDING` se trataba como "pago tardío" y se devolvía el dinero. Con los estados nuevos, una entrega repetida del evento sobre un pedido ya despachado habría devuelto el pago de un pedido válido. Ahora, si el pedido ya está pagado (`CONFIRMED`, `PREPARING`, `SHIPPED`, `DELIVERED`), el evento repetido se ignora.
+
+**Prueba:** `./scripts/smoke-shipping.sh`, también dentro de `scripts/e2e.sh` y de CI.
 

@@ -27,6 +27,11 @@ PASS='Lector2026xY'
 FAILS=0
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
+  curl -s -X POST -H "authorization: Bearer $1" -H 'content-type: application/json' "$API/addresses" \
+    -d "{\"recipientName\":\"Lectora de Prueba\",\"phone\":\"3001234567\",\"line1\":\"Calle 10 # 20-30\",\"city\":\"${2:-Medellín}\",\"department\":\"Antioquia\"}" \
+    | json "d['id']"
+}
 mgmt() { curl -s -u "${RABBITMQ_ADMIN_USER}:${RABBITMQ_ADMIN_PASSWORD}" -H 'content-type: application/json' "$@"; }
 sql() { # sql <servicio> <consulta>
   local upper; upper=$(echo "$1" | tr '[:lower:]' '[:upper:]')
@@ -93,7 +98,7 @@ buy() {
     "$API/cart/items/$BOOK" -d "{\"quantity\":$1}" >/dev/null
   check "checkout con la tarjeta …${2: -4} → 202" 202 \
     -X POST -H "authorization: Bearer $CUSTOMER" -H 'content-type: application/json' \
-    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize "$2")\"}}"
+    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize "$2")\"},\"addressId\":\"$ADDRESS\"}"
   LAST_ORDER=$(echo "$BODY" | json "d['id']")
 }
 
@@ -108,6 +113,7 @@ ADMIN=$(echo "$BODY" | json "d['accessToken']")
 check "registro de una clienta" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"fallos.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Clienta de pruebas\"}"
 CUSTOMER=$(echo "$BODY" | json "d['accessToken']")
+ADDRESS=$(new_address "$CUSTOMER")
 
 BOOK=$(auth_post "$ADMIN" "$API/books" \
   "{\"isbn\":\"$(random_isbn)\",\"title\":\"Crónica de un pago anunciado $RUN\",\"authors\":[\"Autora de prueba\"],\"categories\":[\"novela\"],\"priceCents\":3000000}" \

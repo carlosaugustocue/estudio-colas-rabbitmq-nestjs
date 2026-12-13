@@ -18,6 +18,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
 | 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI ✅ | ✅ |
+| 8 | Envíos y despacho ✅ · cuenta (recuperar contraseña, verificar email) · portadas | en curso |
 
 ## Requisitos
 
@@ -291,7 +292,7 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
 | `pnpm test:e2e` | Tests e2e de Vitest contra la infraestructura de desarrollo |
-| `pnpm e2e:stack` | Sistema completo en contenedores y los 8 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
+| `pnpm e2e:stack` | Sistema completo en contenedores y los 9 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
 | `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
 | `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
@@ -370,6 +371,16 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Correos sin inyección de HTML**: cada valor (por ejemplo, el nombre del usuario) se escapa al maquetar el correo.
 - **Límites**: mensajes del WebSocket de máximo 8 KiB y 5 conexiones por usuario.
 - **SMTP con TLS en producción** (`SMTP_STARTTLS=required`); credenciales solo por variables de entorno.
+
+## Envíos (fase 8)
+
+- **Direcciones:** `GET/POST /api/addresses`, `PUT/DELETE /api/addresses/:id` (hasta 10 por cliente).
+- **Carrito con envío:** `GET /api/cart?addressId=…`. Bogotá es LOCAL (8.000 COP) y el resto NACIONAL (15.000 COP); se configura con `SHIPPING_*`.
+- **Checkout:** `addressId` es obligatorio; el pedido guarda una copia de la dirección.
+- **Envío gratis:** promoción con `"rule": {"kind": "FREE_SHIPPING"}`, automática o con cupón.
+- **Despacho (bodega o admin):** `POST /api/admin/orders/:id/prepare`, `/ship` (con `carrier` y `trackingNumber`) y `/deliver`. Cola de despacho: `GET /api/orders?status=CONFIRMED`.
+
+`./scripts/smoke-shipping.sh` lo prueba de punta a punta: costos por ciudad, envío gratis, despacho con guía, permisos y los avisos por push y correo.
 
 ## Seguridad de la fase 7
 

@@ -38,10 +38,17 @@ export const welcome = (user: UserRegisteredPayload): NotificationContent => ({
   },
 });
 
+type Shipment = OrderEventPayload['shipment'];
+
 interface OrderMessage {
   type: NotificationContent['type'];
   title: string;
-  body: (ref: string, total: string, reason: string | null) => string;
+  body: (
+    ref: string,
+    total: string,
+    reason: string | null,
+    shipment: Shipment,
+  ) => string;
   /** Recibir el pedido solo se avisa por push; el resto también por correo. */
   email: boolean;
 }
@@ -89,6 +96,29 @@ const ORDER_MESSAGES: Record<string, OrderMessage> = {
       `Cancelamos tu pedido ${ref}. Si ya lo habías pagado, te devolvemos ${total} al mismo medio de pago.`,
     email: true,
   },
+  [ORDER_EVENTS.PREPARING]: {
+    type: 'ORDER_PREPARING',
+    title: 'Estamos alistando tu pedido',
+    body: (ref) =>
+      `Tu pedido ${ref} está en bodega y lo estamos empacando. Te avisamos cuando salga.`,
+    email: false,
+  },
+  [ORDER_EVENTS.SHIPPED]: {
+    type: 'ORDER_SHIPPED',
+    title: 'Tu pedido va en camino',
+    body: (ref, _total, _reason, shipment) =>
+      shipment
+        ? `Tu pedido ${ref} salió con ${shipment.carrier}. Número de guía: ${shipment.trackingNumber}.`
+        : `Tu pedido ${ref} salió de bodega.`,
+    email: true,
+  },
+  [ORDER_EVENTS.DELIVERED]: {
+    type: 'ORDER_DELIVERED',
+    title: 'Pedido entregado',
+    body: (ref) =>
+      `Tu pedido ${ref} fue entregado. ¡Que disfrutes la lectura!`,
+    email: true,
+  },
 };
 
 /** null si el evento no se notifica. */
@@ -105,6 +135,7 @@ export const orderUpdate = (
     ref,
     formatMoney(order.totalCents, order.currency),
     order.reason,
+    order.shipment ?? null,
   );
   const to = order.customerEmail ?? null;
   return {

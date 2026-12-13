@@ -8,6 +8,13 @@
       "when": 1797127700389,
       "tag": "0000_magenta_dagger",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797201183580,
+      "tag": "0001_fase8_avisos_envio",
+      "breakpoints": true
     }
   ]
 }

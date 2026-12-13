@@ -28,6 +28,11 @@ WELCOME="BIEN$RUN"
 LAST="ULTIMO$RUN"
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
+  curl -s -X POST -H "authorization: Bearer $1" -H 'content-type: application/json' "$API/addresses" \
+    -d "{\"recipientName\":\"Lectora de Prueba\",\"phone\":\"3001234567\",\"line1\":\"Calle 10 # 20-30\",\"city\":\"${2:-Medellín}\",\"department\":\"Antioquia\"}" \
+    | json "d['id']"
+}
 sql() { # sql <servicio> <consulta>
   local upper; upper=$(echo "$1" | tr '[:lower:]' '[:upper:]')
   local var="${upper}_DB_PASSWORD"
@@ -109,7 +114,7 @@ checkout() { # checkout <token> <tarjeta> <cupón|null> <código esperado>
   [[ "$3" != null ]] && coupon="\"$3\""
   check "checkout${3/#null/} con la tarjeta …${2: -4} → $4" "$4" \
     -X POST -H "authorization: Bearer $1" -H 'content-type: application/json' \
-    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize "$2")\"},\"couponCode\":$coupon}"
+    "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$(tokenize "$2")\"},\"couponCode\":$coupon,\"addressId\":\"$(new_address "$1")\"}"
 }
 
 status_is() { [[ $(curl -s -H "authorization: Bearer $1" "$API/orders/$2" | json "d['status']") == "$3" ]]; }
@@ -181,10 +186,10 @@ echo "Comprar con cupón: se cobra el total con descuento"
 set_cart "$A" "$NOVEL" 2
 checkout "$A" 4242424242424242 "$WELCOME" 202
 ORDER_A=$(echo "$BODY" | json "d['id']")
-expect_eq "el pedido guarda subtotal / descuento / total" \
-  "$(echo "$BODY" | json "'%s/%s/%s' % (d['subtotalCents'], d['discountCents'], d['totalCents'])")" "10000000/3000000/7000000"
+expect_eq "el pedido guarda subtotal / descuento / envío nacional / total" \
+  "$(echo "$BODY" | json "'%s/%s/%s/%s' % (d['subtotalCents'], d['discountCents'], d['shippingCents'], d['totalCents'])")" "10000000/3000000/1500000/8500000"
 wait_for 20 "pedido CONFIRMED" status_is "$A" "$ORDER_A" CONFIRMED
-expect_eq "payments cobró 70.000" "$(sql payments "select amount_cents from payments where order_id='$ORDER_A'")" 7000000
+expect_eq "payments cobró 85.000 (libros con descuento + envío)" "$(sql payments "select amount_cents from payments where order_id='$ORDER_A'")" 8500000
 wait_for 10 "los dos usos pasan a CONSUMED (evento order.confirmed)" uses_are "$ORDER_A" CONSUMED,CONSUMED
 
 echo "Cupón de un uso por cliente"

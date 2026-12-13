@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TerminusModule } from '@nestjs/terminus';
 import {
   PostgresModule,
@@ -12,10 +12,13 @@ import {
   MessagingModule,
   OutboxMessagingModule,
 } from '@bookstore/messaging';
-import { ordersEnvSchema } from './config/orders.env.js';
+import { ordersEnvSchema, type OrdersEnv } from './config/orders.env.js';
+import { AddressesService } from './domain/addresses.service.js';
 import { CheckoutSagaService } from './domain/checkout-saga.service.js';
+import { FulfillmentService } from './domain/fulfillment.service.js';
 import { OrdersService } from './domain/orders.service.js';
 import { ORDERS_PORTS } from './domain/ports.js';
+import type { ShippingRates } from './domain/shipping.js';
 import { DrizzleOrdersRepository } from './infrastructure/database/drizzle-orders.repository.js';
 import * as schema from './infrastructure/database/schema.js';
 import {
@@ -70,7 +73,18 @@ const CONSUMER_QUEUES = [
   controllers: [ServiceHealthController],
   providers: [
     OrdersService,
+    AddressesService,
+    FulfillmentService,
     CheckoutSagaService,
+    {
+      provide: ORDERS_PORTS.SHIPPING_RATES,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<OrdersEnv, true>): ShippingRates => ({
+        originCity: config.get('SHIPPING_ORIGIN_CITY', { infer: true }),
+        localCents: config.get('SHIPPING_LOCAL_CENTS', { infer: true }),
+        nationalCents: config.get('SHIPPING_NATIONAL_CENTS', { infer: true }),
+      }),
+    },
     OrdersRpcHandlers,
     { provide: ORDERS_PORTS.PROMOTIONS, useClass: RabbitPromotionsClient },
     OrdersCatalogBooksConsumer,

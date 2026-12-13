@@ -35,6 +35,11 @@ cleanup() {
 trap cleanup EXIT
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
+  curl -s -X POST -H "authorization: Bearer $1" -H 'content-type: application/json' "$API/addresses" \
+    -d "{\"recipientName\":\"Lectora de Prueba\",\"phone\":\"3001234567\",\"line1\":\"Calle 10 # 20-30\",\"city\":\"${2:-Medellín}\",\"department\":\"Antioquia\"}" \
+    | json "d['id']"
+}
 ok()   { printf '  ✔ %s\n' "$1"; }
 fail() { printf '  ✘ %s\n' "$1"; FAILS=$((FAILS + 1)); }
 expect_eq() { if [[ "$2" == "$3" ]]; then ok "$1 ($2)"; else fail "$1: esperado $3, llegó $2"; fi; }
@@ -107,7 +112,8 @@ buy() { # buy <token> <libro> <tarjeta> → id del pedido
   curl -s -X DELETE -H "authorization: Bearer $1" "$API/cart" >/dev/null
   curl -s -X PUT -H "authorization: Bearer $1" -H 'content-type: application/json' \
     "$API/cart/items/$2" -d '{"quantity":1}' >/dev/null
-  auth_post "$1" "$API/orders/checkout" "{\"payment\":{\"token\":\"$(tokenize "$3")\"}}" | json "d['id']"
+  local address; address=$(new_address "$1")
+  auth_post "$1" "$API/orders/checkout" "{\"payment\":{\"token\":\"$(tokenize "$3")\"},\"addressId\":\"$address\"}" | json "d['id']"
 }
 
 notifications_of() { # notifications_of <token> [query]

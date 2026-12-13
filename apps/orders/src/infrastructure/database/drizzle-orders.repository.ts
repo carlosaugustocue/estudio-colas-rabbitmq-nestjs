@@ -1,20 +1,25 @@
+import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { TransactionContext } from '@bookstore/common';
 import type {
+  Address,
   BookSnapshotEvent,
   CartLine,
   Order,
   OrderSummary,
   Page,
   Pagination,
+  ShippingAddress,
 } from '@bookstore/contracts';
 import {
   STORE_CURRENCY,
   type CreateOrderOutcome,
   type NewOrder,
+  type OrderFilter,
   type OrdersRepository,
+  type SaveAddressOutcome,
   type SagaOrder,
   type SetCartItemOutcome,
   type SnapshotOutcome,
@@ -24,12 +29,14 @@ import {
 import { sameLines } from '../../domain/same-lines.js';
 import * as schema from './schema.js';
 
-const { books, cartItems, orderHistory, orderLines, orders } = schema;
+const { books, cartItems, customerAddresses, orderHistory, orderLines, orders } =
+  schema;
 
 type OrdersDb = NodePgDatabase<typeof schema>;
 type Executor =
   OrdersDb | Parameters<Parameters<OrdersDb['transaction']>[0]>[0];
 type OrderRow = typeof orders.$inferSelect;
+type AddressRow = typeof customerAddresses.$inferSelect;
 
 const toSummary = (row: OrderRow): OrderSummary => ({
   id: row.id,
@@ -37,13 +44,52 @@ const toSummary = (row: OrderRow): OrderSummary => ({
   status: row.status,
   subtotalCents: row.subtotalCents,
   discountCents: row.discountCents,
+  shippingCents: row.shippingCents,
+  shippingDiscountCents: row.shippingDiscountCents,
+  shippingDiscount: row.shippingDiscount ?? null,
   totalCents: row.totalCents,
   discounts: row.discounts,
   couponCode: row.couponCode,
+  shippingAddress: row.shippingAddress ?? null,
+  shippingZone: row.shippingZone,
+  shipment:
+    row.carrier && row.trackingNumber && row.shippedAt
+      ? {
+          carrier: row.carrier,
+          trackingNumber: row.trackingNumber,
+          shippedAt: row.shippedAt.toISOString(),
+          deliveredAt: row.deliveredAt?.toISOString() ?? null,
+        }
+      : null,
   currency: row.currency,
   failureReason: row.failureReason,
   createdAt: row.createdAt.toISOString(),
   updatedAt: row.updatedAt.toISOString(),
+});
+
+const toAddress = (row: AddressRow): Address => ({
+  id: row.id,
+  recipientName: row.recipientName,
+  phone: row.phone,
+  line1: row.line1,
+  line2: row.line2,
+  city: row.city,
+  department: row.department,
+  postalCode: row.postalCode,
+  notes: row.notes,
+  createdAt: row.createdAt.toISOString(),
+  updatedAt: row.updatedAt.toISOString(),
+});
+
+const addressValues = (a: ShippingAddress) => ({
+  recipientName: a.recipientName,
+  phone: a.phone,
+  line1: a.line1,
+  line2: a.line2,
+  city: a.city,
+  department: a.department,
+  postalCode: a.postalCode,
+  notes: a.notes,
 });
 
 @Injectable()
@@ -169,6 +215,11 @@ export class DrizzleOrdersRepository implements OrdersRepository {
         discountCents: newOrder.pricing.discountCents,
         discounts: newOrder.pricing.discounts,
         couponCode: newOrder.couponCode,
+        shippingCents: newOrder.pricing.shippingCents ?? 0,
+        shippingDiscountCents: newOrder.pricing.shippingDiscountCents,
+        shippingDiscount: newOrder.pricing.shippingDiscount,
+        shippingAddress: newOrder.shippingAddress,
+        shippingZone: newOrder.shippingZone,
         totalCents: newOrder.pricing.totalCents,
         currency: STORE_CURRENCY,
         customerEmail: newOrder.customerEmail,
@@ -202,16 +253,21 @@ export class DrizzleOrdersRepository implements OrdersRepository {
   }
 
   async listOrders(
-    customerId: string | null,
+    { customerId, status }: OrderFilter,
     { page, pageSize }: Pagination,
   ): Promise<Page<OrderSummary>> {
-    const where = customerId ? eq(orders.customerId, customerId) : undefined;
+    const where = and(
+      customerId ? eq(orders.customerId, customerId) : undefined,
+      status ? eq(orders.status, status) : undefined,
+    );
+    // Por estado (la cola de bodega) se atiende primero lo más viejo.
+    const order = status ? asc(orders.createdAt) : desc(orders.createdAt);
     const [rows, [{ total }]] = await Promise.all([
       this.db
         .select()
         .from(orders)
         .where(where)
-        .orderBy(desc(orders.createdAt))
+        .orderBy(order)
         .limit(pageSize)
         .offset((page - 1) * pageSize),
       this.db.select({ total: count() }).from(orders).where(where),
@@ -236,13 +292,20 @@ export class DrizzleOrdersRepository implements OrdersRepository {
         return { kind: 'ignored', current: current.status };
       }
 
+      const now = new Date();
       const [updated] = await tx
         .update(orders)
         .set({
           status: r.to,
           failureReason: r.failureReason ?? current.failureReason,
           paymentMethod: r.clearPaymentMethod ? null : current.paymentMethod,
-          updatedAt: new Date(),
+          ...(r.shipment && {
+            carrier: r.shipment.carrier,
+            trackingNumber: r.shipment.trackingNumber,
+            shippedAt: now,
+          }),
+          ...(r.to === 'DELIVERED' && { deliveredAt: now }),
+          updatedAt: now,
         })
         .where(eq(orders.id, r.orderId))
         .returning();
@@ -294,7 +357,86 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       paymentMethod: row.paymentMethod,
       correlationId: row.correlationId,
       items,
+      shipment:
+        row.carrier && row.trackingNumber
+          ? { carrier: row.carrier, trackingNumber: row.trackingNumber }
+          : null,
     };
+  }
+
+  async listAddresses(customerId: string): Promise<Address[]> {
+    const rows = await this.db
+      .select()
+      .from(customerAddresses)
+      .where(eq(customerAddresses.customerId, customerId))
+      .orderBy(asc(customerAddresses.createdAt));
+    return rows.map(toAddress);
+  }
+
+  async getAddress(customerId: string, id: string): Promise<Address | null> {
+    const [row] = await this.db
+      .select()
+      .from(customerAddresses)
+      .where(
+        and(
+          eq(customerAddresses.id, id),
+          eq(customerAddresses.customerId, customerId),
+        ),
+      );
+    return row ? toAddress(row) : null;
+  }
+
+  saveAddress(
+    customerId: string,
+    id: string | null,
+    address: ShippingAddress,
+    max: number,
+  ): Promise<SaveAddressOutcome> {
+    return this.db.transaction(async (tx) => {
+      const mine = and(
+        eq(customerAddresses.customerId, customerId),
+        id ? eq(customerAddresses.id, id) : undefined,
+      );
+      if (id) {
+        const [updated] = await tx
+          .update(customerAddresses)
+          .set({ ...addressValues(address), updatedAt: new Date() })
+          .where(mine)
+          .returning();
+        return updated
+          ? { kind: 'saved', address: toAddress(updated) }
+          : { kind: 'not-found' };
+      }
+      // Serializa las altas del mismo cliente para que el tope sea fiable.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`addresses:${customerId}`}))`,
+      );
+      const [{ total }] = await tx
+        .select({ total: count() })
+        .from(customerAddresses)
+        .where(mine);
+      if (total >= max) {
+        return { kind: 'too-many' };
+      }
+      const [created] = await tx
+        .insert(customerAddresses)
+        .values({ id: randomUUID(), customerId, ...addressValues(address) })
+        .returning();
+      return { kind: 'saved', address: toAddress(created) };
+    });
+  }
+
+  async deleteAddress(customerId: string, id: string): Promise<boolean> {
+    const deleted = await this.db
+      .delete(customerAddresses)
+      .where(
+        and(
+          eq(customerAddresses.id, id),
+          eq(customerAddresses.customerId, customerId),
+        ),
+      )
+      .returning({ id: customerAddresses.id });
+    return deleted.length > 0;
   }
 
   private async loadCart(

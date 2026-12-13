@@ -30,12 +30,18 @@ export interface PricingResult {
   discounts: AppliedDiscount[];
 }
 
+type ItemRuleKind = Exclude<PromotionRule['kind'], 'FREE_SHIPPING'>;
+
 /** Las promociones por unidad van antes que las de porcentaje y estas antes que las de monto fijo. */
-const STACK_ORDER: Record<PromotionRule['kind'], number> = {
+const STACK_ORDER: Record<ItemRuleKind, number> = {
   BUY_X_PAY_Y: 0,
   PERCENT: 1,
   FIXED_AMOUNT: 2,
 };
+
+/** ¿Descuenta el envío y no los libros? */
+export const isFreeShipping = (p: PricingPromotion): boolean =>
+  p.rule.kind === 'FREE_SHIPPING';
 
 const sum = (values: readonly number[]): number =>
   values.reduce((total, v) => total + v, 0);
@@ -134,6 +140,9 @@ export function discountPerLine(
       }
       return free.map((amount, i) => Math.min(amount, eligibleRemaining[i]));
     }
+    case 'FREE_SHIPPING':
+      // Descuenta el envío, no los libros (ver freeShipping).
+      return lines.map(() => 0);
   }
 }
 
@@ -193,12 +202,14 @@ export function price(
 ): PricingResult {
   const subtotal = subtotalOf(lines);
   const candidates = promotions
-    .filter((p) => meetsMinimum(p, subtotal))
+    .filter((p) => !isFreeShipping(p) && meetsMinimum(p, subtotal))
     .sort((a, b) => a.id.localeCompare(b.id));
 
+  const stackOrder = (p: PricingPromotion): number =>
+    STACK_ORDER[p.rule.kind as ItemRuleKind];
   const stackable = candidates
     .filter((p) => p.stackable)
-    .sort((a, b) => STACK_ORDER[a.rule.kind] - STACK_ORDER[b.rule.kind]);
+    .sort((a, b) => stackOrder(a) - stackOrder(b));
   const options: Option[] = [
     ...candidates
       .filter((p) => !p.stackable)
@@ -234,4 +245,44 @@ function capDiscounts(
     excess -= cut;
   }
   return capped.filter((d) => d.amountCents > 0);
+}
+
+/** ¿Podría la promoción de envío gratis aplicar a este carrito (monto mínimo y libros)? */
+export const freeShippingEligible = (
+  promotion: PricingPromotion,
+  lines: readonly PricingLine[],
+): boolean =>
+  isFreeShipping(promotion) &&
+  meetsMinimum(promotion, subtotalOf(lines)) &&
+  lines.some((l) => appliesTo(promotion.scope, l));
+
+/**
+ * Elige la promoción de envío gratis: primero las automáticas (no gastan el
+ * cupón del cliente), luego por id para que el resultado sea estable. Sin
+ * costo de envío conocido (null) o envío en 0, no hay nada que descontar.
+ */
+export function freeShipping(
+  promotions: readonly PricingPromotion[],
+  lines: readonly PricingLine[],
+  shippingCents: number | null,
+): AppliedDiscount | null {
+  if (shippingCents === null || shippingCents <= 0) {
+    return null;
+  }
+  const [chosen] = promotions
+    .filter((p) => freeShippingEligible(p, lines))
+    .sort(
+      (a, b) =>
+        Number(a.code !== null) - Number(b.code !== null) ||
+        a.id.localeCompare(b.id),
+    );
+  return chosen
+    ? {
+        promotionId: chosen.id,
+        name: chosen.name,
+        code: chosen.code,
+        amountCents: shippingCents,
+        appliesTo: 'SHIPPING',
+      }
+    : null;
 }

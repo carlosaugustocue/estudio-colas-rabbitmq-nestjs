@@ -4,6 +4,7 @@ import {
   INVENTORY_COMMANDS,
   MAX_CART_LINES,
   ORDER_EVENTS,
+  PAID_STATUSES,
   PAYMENT_COMMANDS,
   PROMOTION_COMMANDS,
   rpcFail,
@@ -13,6 +14,8 @@ import {
   type Cart,
   type CartLine,
   type CheckoutRequest,
+  type OrderStatus,
+  type ShippingAddress,
   type GetCartRequest,
   type PricedLine,
   type Quote,
@@ -38,24 +41,48 @@ import {
   type PromotionsPricing,
   type SagaMessenger,
 } from './ports.js';
+import { shippingFor, type ShippingRates } from './shipping.js';
 
 const subtotalOf = (items: readonly CartLine[]): number =>
   items.reduce((sum, line) => sum + line.lineTotalCents, 0);
 
-/** Carrito con descuentos; sin `quote` (promotions no respondió) va a precio lleno. */
-export const toCart = (items: CartLine[], quote: Quote | null): Cart => {
+/**
+ * Carrito con descuentos y, si ya hay dirección, con el envío. Sin `quote`
+ * (promotions no respondió) va a precio lleno.
+ */
+export const toCart = (
+  items: CartLine[],
+  quote: Quote | null,
+  shippingCents: number | null = null,
+): Cart => {
   const subtotal = subtotalOf(items);
+  const shipping = items.length === 0 ? null : shippingCents;
   return {
     items,
     subtotalCents: subtotal,
     discountCents: quote?.discountCents ?? 0,
-    totalCents: quote?.totalCents ?? subtotal,
+    shippingCents: shipping,
+    shippingDiscountCents: quote?.shippingDiscountCents ?? 0,
+    shippingDiscount: quote?.shippingDiscount ?? null,
+    totalCents: quote?.totalCents ?? subtotal + (shipping ?? 0),
     discounts: quote?.discounts ?? [],
     coupon: quote?.coupon ?? null,
     pricingAvailable: quote !== null || items.length === 0,
     currency: STORE_CURRENCY,
   };
 };
+
+/** La copia que se guarda en el pedido: sin id ni fechas de la libreta. */
+const toShippingAddress = (a: ShippingAddress): ShippingAddress => ({
+  recipientName: a.recipientName,
+  phone: a.phone,
+  line1: a.line1,
+  line2: a.line2,
+  city: a.city,
+  department: a.department,
+  postalCode: a.postalCode,
+  notes: a.notes,
+});
 
 const pricedLines = (items: readonly CartLine[]): PricedLine[] =>
   items.map((i) => ({
@@ -68,7 +95,10 @@ export const orderEvent = (
   order: Pick<
     Order,
     'id' | 'customerId' | 'status' | 'totalCents' | 'currency'
-  > & { customerEmail?: string | null },
+  > & {
+    customerEmail?: string | null;
+    shipment?: { carrier: string; trackingNumber: string } | null;
+  },
   reason: string | null,
 ): OrderEventPayload => ({
   orderId: order.id,
@@ -78,10 +108,29 @@ export const orderEvent = (
   currency: order.currency,
   reason,
   customerEmail: order.customerEmail ?? null,
+  shipment: order.shipment
+    ? {
+        carrier: order.shipment.carrier,
+        trackingNumber: order.shipment.trackingNumber,
+      }
+    : null,
 });
 
+/** ADMIN y WAREHOUSE ven todos los pedidos (bodega necesita la dirección para despachar). */
+export const isStaff = (actor: Actor): boolean =>
+  actor.role === 'ADMIN' || actor.role === 'WAREHOUSE';
+
 const canSee = (actor: Actor, order: Order): boolean =>
+  isStaff(actor) || order.customerId === actor.id;
+
+/** Bodega ve los pedidos pero no los cancela: eso es del cliente o de un admin. */
+const canCancel = (actor: Actor, order: Order): boolean =>
   actor.role === 'ADMIN' || order.customerId === actor.id;
+
+/** Desde aquí cancelar implica devolver el dinero y reponer el stock. */
+const CANCELLABLE_PAID: readonly OrderStatus[] = ['CONFIRMED', 'PREPARING'];
+const isPaid = (status: OrderStatus): boolean =>
+  (PAID_STATUSES as readonly OrderStatus[]).includes(status);
 
 /** Carrito y pedidos: lo que el cliente pide por RPC a través del gateway. */
 @Injectable()
@@ -92,16 +141,29 @@ export class OrdersService {
     @Inject(ORDERS_PORTS.PROMOTIONS)
     private readonly promotions: PromotionsPricing,
     @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
+    @Inject(ORDERS_PORTS.SHIPPING_RATES)
+    private readonly rates: ShippingRates,
   ) {}
 
   async getCart(req: GetCartRequest): Promise<RpcResult<Cart>> {
-    return rpcOk(await this.pricedCart(req.actor, req.couponCode));
+    let shippingCents: number | null = null;
+    if (req.addressId) {
+      const address = await this.orders.getAddress(req.actor.id, req.addressId);
+      if (!address) {
+        return rpcFail('NOT_FOUND', 'Dirección no encontrada');
+      }
+      shippingCents = shippingFor(address, this.rates).cents;
+    }
+    return rpcOk(
+      await this.pricedCart(req.actor, req.couponCode, shippingCents),
+    );
   }
 
   /** El carrito con sus descuentos. Si promotions no responde, se muestra a precio lleno. */
   private async pricedCart(
     actor: Actor,
     couponCode: string | null,
+    shippingCents: number | null = null,
   ): Promise<Cart> {
     const items = await this.orders.getCart(actor.id);
     if (items.length === 0) {
@@ -111,8 +173,13 @@ export class OrdersService {
       customerId: actor.id,
       couponCode,
       lines: pricedLines(items),
+      shippingCents,
     });
-    return toCart(items, outcome.kind === 'ok' ? outcome.quote : null);
+    return toCart(
+      items,
+      outcome.kind === 'ok' ? outcome.quote : null,
+      shippingCents,
+    );
   }
 
   async setCartItem(req: SetCartItemRequest): Promise<RpcResult<Cart>> {
@@ -154,6 +221,11 @@ export class OrdersService {
     if (items.length === 0) {
       return rpcFail('CONFLICT', 'El carrito está vacío');
     }
+    const address = await this.orders.getAddress(req.actor.id, req.addressId);
+    if (!address) {
+      return rpcFail('NOT_FOUND', 'Dirección no encontrada');
+    }
+    const shipping = shippingFor(address, this.rates);
 
     // Primero los descuentos: promotions los calcula y aparta los usos de los
     // cupones para este pedido. Sin respuesta no se vende: el cliente vería un
@@ -164,6 +236,7 @@ export class OrdersService {
       customerId: req.actor.id,
       couponCode: req.couponCode,
       lines: pricedLines(items),
+      shippingCents: shipping.cents,
     });
     if (pricing.kind === 'unavailable') {
       return rpcFail(
@@ -188,6 +261,8 @@ export class OrdersService {
         pricing: pricing.quote,
         couponCode: req.couponCode,
         quotedLines: items,
+        shippingAddress: toShippingAddress(address),
+        shippingZone: shipping.zone,
       });
       if (result.kind === 'created') {
         await this.startSaga(result.order, req.customerEmail, trace);
@@ -273,12 +348,12 @@ export class OrdersService {
   async listOrders(
     req: ListOrdersRequest,
   ): Promise<RpcResult<Page<OrderSummary>>> {
-    const customerId = req.actor.role === 'ADMIN' ? null : req.actor.id;
+    const customerId = isStaff(req.actor) ? null : req.actor.id;
     return rpcOk(
-      await this.orders.listOrders(customerId, {
-        page: req.page,
-        pageSize: req.pageSize,
-      }),
+      await this.orders.listOrders(
+        { customerId, status: req.status },
+        { page: req.page, pageSize: req.pageSize },
+      ),
     );
   }
 
@@ -296,11 +371,14 @@ export class OrdersService {
     if (!existing || !canSee(req.actor, existing)) {
       return rpcFail('NOT_FOUND', 'Pedido no encontrado');
     }
+    if (!canCancel(req.actor, existing)) {
+      return rpcFail('FORBIDDEN', 'Bodega no cancela pedidos');
+    }
     if (existing.status === 'CANCELLED') {
       // Cancelar es idempotente: la segunda vez no se repite nada.
       return rpcOk(existing);
     }
-    const wasPaid = existing.status === 'CONFIRMED';
+    const wasPaid = isPaid(existing.status);
     const reason =
       req.actor.role === 'ADMIN' && existing.customerId !== req.actor.id
         ? 'Cancelado por un administrador'
@@ -309,7 +387,7 @@ export class OrdersService {
     const cancelled = await this.unitOfWork.run(async () => {
       const result = await this.orders.transition({
         orderId: req.orderId,
-        from: wasPaid ? ['CONFIRMED'] : OPEN_UNPAID,
+        from: wasPaid ? CANCELLABLE_PAID : OPEN_UNPAID,
         to: 'CANCELLED',
         note: reason,
         failureReason: reason,

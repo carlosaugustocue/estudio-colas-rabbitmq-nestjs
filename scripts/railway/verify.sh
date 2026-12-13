@@ -80,8 +80,13 @@ eventually "orders conoce el libro y lo agrega al carrito" 20 add_to_cart
 check "tokenizar la tarjeta de prueba en el simulador" 201 -X POST -H 'content-type: application/json' \
   "$SIMULATOR/v1/tokens" -d '{"number":"4242424242424242","expMonth":12,"expYear":2030,"cvc":"123"}'
 TOKEN=$(echo "$BODY" | json "d['id']")
+check "guardar una dirección de envío" 201 -X POST -H "authorization: Bearer $CUSTOMER" \
+  -H 'content-type: application/json' "$API/addresses" \
+  -d '{"recipientName":"Lectora de Prueba","phone":"3001234567","line1":"Calle 10 # 20-30","city":"Medellín","department":"Antioquia"}'
+ADDRESS=$(echo "$BODY" | json "d['id']")
 check "checkout (no espera al pago)" 202 -X POST -H "authorization: Bearer $CUSTOMER" \
-  -H 'content-type: application/json' "$API/orders/checkout" -d "{\"payment\":{\"token\":\"$TOKEN\"}}"
+  -H 'content-type: application/json' "$API/orders/checkout" \
+  -d "{\"payment\":{\"token\":\"$TOKEN\"},\"addressId\":\"$ADDRESS\"}"
 ORDER=$(echo "$BODY" | json "d['id']")
 confirmed() { [[ $(curl -s -H "authorization: Bearer $CUSTOMER" "$API/orders/$ORDER" | json "d['status']") == CONFIRMED ]]; }
 eventually "el pedido llega a CONFIRMED (saga: reserva → cobro → confirmación)" 60 confirmed

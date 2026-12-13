@@ -39,13 +39,17 @@ function setup() {
 }
 
 /** 2 novelas de 50.000 + 1 de ciencia ficción de 40.000 = 140.000. */
-const cart = (couponCode: string | null = null) => ({
+const cart = (
+  couponCode: string | null = null,
+  shippingCents: number | null = null,
+) => ({
   customerId: customer.id,
   couponCode,
   lines: [
     { bookId: BOOK, unitPriceCents: 50_000_00, quantity: 2 },
     { bookId: SCIFI, unitPriceCents: 40_000_00, quantity: 1 },
   ],
+  shippingCents,
 });
 
 describe('administración', () => {
@@ -356,5 +360,99 @@ describe('ciclo de vida de un uso (eventos order.*)', () => {
       await s.pricing.releaseStale(new Date(s.repo.now.getTime() + 1)),
     ).toBe(1);
     expect(s.repo.statusOf(s.orderId)).toEqual(['RELEASED']);
+  });
+});
+
+describe('envío gratis', () => {
+  const SHIPPING = 15_000_00;
+
+  it('una automática "desde X" descuenta el envío y se suma a las de libros', async () => {
+    const s = setup();
+    await s.create({
+      name: 'Envío gratis desde 100.000',
+      rule: { kind: 'FREE_SHIPPING' },
+      minSubtotalCents: 100_000_00,
+    });
+    await s.create({ name: '10 % en todo', rule: { kind: 'PERCENT', percent: 10 } });
+
+    const r = await s.pricing.quote(cart(null, SHIPPING));
+    expect(r).toMatchObject({
+      ok: true,
+      data: {
+        subtotalCents: 140_000_00,
+        discountCents: 14_000_00,
+        shippingCents: SHIPPING,
+        shippingDiscountCents: SHIPPING,
+        shippingDiscount: { appliesTo: 'SHIPPING', amountCents: SHIPPING },
+        totalCents: 126_000_00,
+      },
+    });
+  });
+
+  it('por debajo del mínimo se cobra el envío', async () => {
+    const s = setup();
+    await s.create({
+      name: 'Envío gratis desde 500.000',
+      rule: { kind: 'FREE_SHIPPING' },
+      minSubtotalCents: 500_000_00,
+    });
+    expect(await s.pricing.quote(cart(null, SHIPPING))).toMatchObject({
+      ok: true,
+      data: {
+        shippingDiscount: null,
+        totalCents: 140_000_00 + SHIPPING,
+      },
+    });
+  });
+
+  it('un cupón de envío gratis: sin dirección pide elegirla; con dirección se aplica y se aparta', async () => {
+    const s = setup();
+    await s.create({
+      name: 'Envío gratis con cupón',
+      code: 'ENVIOGRATIS',
+      rule: { kind: 'FREE_SHIPPING' },
+      maxUses: 1,
+    });
+    expect(await s.pricing.quote(cart('ENVIOGRATIS'))).toMatchObject({
+      ok: true,
+      data: {
+        coupon: {
+          status: 'NOT_ELIGIBLE',
+          message: 'Elige una dirección de envío para aplicar el envío gratis',
+        },
+      },
+    });
+
+    const orderId = randomUUID();
+    const reserved = await s.pricing.reserve({
+      ...cart('ENVIOGRATIS', SHIPPING),
+      orderId,
+    });
+    expect(reserved).toMatchObject({
+      ok: true,
+      data: { coupon: { status: 'APPLIED' }, shippingDiscountCents: SHIPPING },
+    });
+    // Su único uso quedó apartado: otro pedido ya no lo consigue.
+    expect(
+      await s.pricing.quote(cart('ENVIOGRATIS', SHIPPING)),
+    ).toMatchObject({ ok: true, data: { coupon: { status: 'EXHAUSTED' } } });
+
+  });
+
+  it('si ya hay envío gratis automático, el cupón de envío no se gasta', async () => {
+    const s = setup();
+    await s.create({ name: 'Envío gratis siempre', rule: { kind: 'FREE_SHIPPING' } });
+    await s.create({
+      name: 'Cupón de envío',
+      code: 'ENVIOGRATIS',
+      rule: { kind: 'FREE_SHIPPING' },
+    });
+    expect(await s.pricing.quote(cart('ENVIOGRATIS', SHIPPING))).toMatchObject({
+      ok: true,
+      data: {
+        coupon: { status: 'NOT_BEST', message: 'El envío ya es gratis con otra promoción' },
+        shippingDiscount: { code: null },
+      },
+    });
   });
 });

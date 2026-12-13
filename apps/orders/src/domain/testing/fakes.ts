@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type {
+  Address,
   BookSnapshotEvent,
   CartLine,
   MessageTrace,
@@ -10,17 +11,20 @@ import type {
   PaymentMethod,
   QuoteRequest,
   ReservePromotionsRequest,
+  ShippingAddress,
 } from '@bookstore/contracts';
 import { sameLines } from '../same-lines.js';
 import {
   STORE_CURRENCY,
   type CreateOrderOutcome,
   type NewOrder,
+  type OrderFilter,
   type OrdersRepository,
   type PricingOutcome,
   type PromotionsPricing,
   type SagaMessenger,
   type SagaOrder,
+  type SaveAddressOutcome,
   type SetCartItemOutcome,
   type SnapshotOutcome,
   type TransitionOutcome,
@@ -47,6 +51,8 @@ export class InMemoryOrders implements OrdersRepository {
   readonly books = new Map<string, BookRow>();
   readonly carts = new Map<string, Map<string, number>>();
   readonly orders = new Map<string, StoredOrder>();
+  /** customerId → direcciones. */
+  readonly addresses = new Map<string, Address[]>();
 
   async applyBookSnapshot(s: BookSnapshotEvent): Promise<SnapshotOutcome> {
     const current = this.books.get(s.bookId);
@@ -118,9 +124,15 @@ export class InMemoryOrders implements OrdersRepository {
       items,
       subtotalCents: o.pricing.subtotalCents,
       discountCents: o.pricing.discountCents,
+      shippingCents: o.pricing.shippingCents ?? 0,
+      shippingDiscountCents: o.pricing.shippingDiscountCents,
+      shippingDiscount: o.pricing.shippingDiscount,
       totalCents: o.pricing.totalCents,
       discounts: o.pricing.discounts,
       couponCode: o.couponCode,
+      shippingAddress: o.shippingAddress,
+      shippingZone: o.shippingZone,
+      shipment: null,
       currency: STORE_CURRENCY,
       failureReason: null,
       history: [{ status: 'PENDING', note: 'Pedido creado', at: now }],
@@ -142,12 +154,13 @@ export class InMemoryOrders implements OrdersRepository {
   }
 
   async listOrders(
-    customerId: string | null,
+    { customerId, status }: OrderFilter,
     { page, pageSize }: Pagination,
   ): Promise<Page<OrderSummary>> {
     const all = [...this.orders.values()]
       .map((s) => s.order)
-      .filter((o) => customerId === null || o.customerId === customerId);
+      .filter((o) => customerId === null || o.customerId === customerId)
+      .filter((o) => status === undefined || o.status === status);
     const items = all
       .slice((page - 1) * pageSize, page * pageSize)
       .map(({ items: _items, history: _history, ...summary }) => summary);
@@ -170,6 +183,15 @@ export class InMemoryOrders implements OrdersRepository {
         ...order,
         status: r.to,
         failureReason: r.failureReason ?? order.failureReason,
+        shipment: r.shipment
+          ? {
+              ...r.shipment,
+              shippedAt: new Date().toISOString(),
+              deliveredAt: null,
+            }
+          : order.shipment && r.to === 'DELIVERED'
+            ? { ...order.shipment, deliveredAt: new Date().toISOString() }
+            : order.shipment,
         history: [
           ...order.history,
           { status: r.to, note: r.note, at: new Date().toISOString() },
@@ -232,7 +254,59 @@ export class InMemoryOrders implements OrdersRepository {
         bookId: i.bookId,
         quantity: i.quantity,
       })),
+      shipment: order.shipment
+        ? {
+            carrier: order.shipment.carrier,
+            trackingNumber: order.shipment.trackingNumber,
+          }
+        : null,
     };
+  }
+
+  async listAddresses(customerId: string): Promise<Address[]> {
+    return this.addresses.get(customerId) ?? [];
+  }
+
+  async getAddress(customerId: string, id: string): Promise<Address | null> {
+    return (
+      (this.addresses.get(customerId) ?? []).find((a) => a.id === id) ?? null
+    );
+  }
+
+  async saveAddress(
+    customerId: string,
+    id: string | null,
+    address: ShippingAddress,
+    max: number,
+  ): Promise<SaveAddressOutcome> {
+    const mine = this.addresses.get(customerId) ?? [];
+    const now = new Date().toISOString();
+    if (id) {
+      const current = mine.find((a) => a.id === id);
+      if (!current) return { kind: 'not-found' };
+      const updated: Address = { ...current, ...address, updatedAt: now };
+      this.addresses.set(
+        customerId,
+        mine.map((a) => (a.id === id ? updated : a)),
+      );
+      return { kind: 'saved', address: updated };
+    }
+    if (mine.length >= max) return { kind: 'too-many' };
+    const created: Address = {
+      ...address,
+      id: randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.addresses.set(customerId, [...mine, created]);
+    return { kind: 'saved', address: created };
+  }
+
+  async deleteAddress(customerId: string, id: string): Promise<boolean> {
+    const mine = this.addresses.get(customerId) ?? [];
+    const rest = mine.filter((a) => a.id !== id);
+    this.addresses.set(customerId, rest);
+    return rest.length < mine.length;
   }
 }
 
@@ -295,6 +369,8 @@ export class RecordingMessenger implements SagaMessenger {
  */
 export class FakePromotions implements PromotionsPricing {
   discountCents = 0;
+  /** Si el envío sale gratis (cuando hay costo de envío). */
+  freeShipping = false;
   next: PricingOutcome['kind'] = 'ok';
   rejectMessage = 'El cupón no existe';
   /** Se ejecuta justo después de calcular (para simular que el carrito cambia). */
@@ -334,12 +410,28 @@ export class FakePromotions implements PromotionsPricing {
             },
           ]
         : [];
+    const shipping = request.shippingCents ?? null;
+    const shippingDiscount =
+      this.freeShipping && shipping
+        ? {
+            promotionId: randomUUID(),
+            name: 'Envío gratis de prueba',
+            code: null,
+            amountCents: shipping,
+            appliesTo: 'SHIPPING' as const,
+          }
+        : null;
+    const shippingDiscountCents = shippingDiscount?.amountCents ?? 0;
     return {
       kind: 'ok',
       quote: {
         subtotalCents: subtotal,
         discountCents: this.discountCents,
-        totalCents: subtotal - this.discountCents,
+        shippingCents: shipping,
+        shippingDiscountCents,
+        shippingDiscount,
+        totalCents:
+          subtotal - this.discountCents + (shipping ?? 0) - shippingDiscountCents,
         discounts,
         coupon: request.couponCode
           ? {

@@ -6,7 +6,12 @@ import {
   cancelOrderRequestSchema,
   checkoutRequestSchema,
   clearCartRequestSchema,
+  deleteAddressRequestSchema,
+  fulfillOrderRequestSchema,
   getCartRequestSchema,
+  listAddressesRequestSchema,
+  saveAddressRequestSchema,
+  type Address,
   getOrderRequestSchema,
   listOrdersRequestSchema,
   setCartItemRequestSchema,
@@ -21,6 +26,8 @@ import {
   handleRpc,
   rpcSubscription,
 } from '@bookstore/messaging';
+import { AddressesService } from '../../domain/addresses.service.js';
+import { FulfillmentService } from '../../domain/fulfillment.service.js';
 import { OrdersService } from '../../domain/orders.service.js';
 
 /** Puerta de entrada RPC de orders. Vuelve a validar cada petición. */
@@ -28,7 +35,11 @@ import { OrdersService } from '../../domain/orders.service.js';
 export class OrdersRpcHandlers {
   private readonly logger = new Logger(OrdersRpcHandlers.name);
 
-  constructor(private readonly orders: OrdersService) {}
+  constructor(
+    private readonly orders: OrdersService,
+    private readonly addresses: AddressesService,
+    private readonly fulfillment: FulfillmentService,
+  ) {}
 
   @RabbitRPC(rpcSubscription(ORDERS_RPC.GET_CART))
   getCart(payload: unknown): Promise<RpcResult<Cart>> {
@@ -107,6 +118,50 @@ export class OrdersRpcHandlers {
       cancelOrderRequestSchema,
       payload,
       (req) => this.orders.cancelOrder(req, correlationIdOf(msg)),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(ORDERS_RPC.FULFILL_ORDER))
+  fulfill(payload: unknown, msg: ConsumeMessage): Promise<RpcResult<Order>> {
+    return handleRpc(
+      this.logger,
+      ORDERS_RPC.FULFILL_ORDER,
+      fulfillOrderRequestSchema,
+      payload,
+      (req) => this.fulfillment.fulfill(req, correlationIdOf(msg)),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(ORDERS_RPC.LIST_ADDRESSES))
+  listAddresses(payload: unknown): Promise<RpcResult<Address[]>> {
+    return handleRpc(
+      this.logger,
+      ORDERS_RPC.LIST_ADDRESSES,
+      listAddressesRequestSchema,
+      payload,
+      (req) => this.addresses.list(req.actor),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(ORDERS_RPC.SAVE_ADDRESS))
+  saveAddress(payload: unknown): Promise<RpcResult<Address>> {
+    return handleRpc(
+      this.logger,
+      ORDERS_RPC.SAVE_ADDRESS,
+      saveAddressRequestSchema,
+      payload,
+      (req) => this.addresses.save(req),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(ORDERS_RPC.DELETE_ADDRESS))
+  deleteAddress(payload: unknown): Promise<RpcResult<{ id: string }>> {
+    return handleRpc(
+      this.logger,
+      ORDERS_RPC.DELETE_ADDRESS,
+      deleteAddressRequestSchema,
+      payload,
+      (req) => this.addresses.delete(req),
     );
   }
 }

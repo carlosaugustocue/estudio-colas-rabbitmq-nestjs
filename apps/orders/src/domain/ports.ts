@@ -1,4 +1,5 @@
 import type {
+  Address,
   BookSnapshotEvent,
   CartLine,
   MessageTrace,
@@ -11,6 +12,8 @@ import type {
   Quote,
   QuoteRequest,
   ReservePromotionsRequest,
+  ShippingAddress,
+  ShippingZone,
 } from '@bookstore/contracts';
 
 /** Moneda única de la tienda (la multimoneda queda fuera del alcance del proyecto). */
@@ -38,6 +41,20 @@ export interface NewOrder {
   couponCode: string | null;
   /** Las líneas que se cotizaron: si el carrito cambió desde entonces, no se crea. */
   quotedLines: readonly CartLine[];
+  /** Copia de la dirección elegida y su zona (el costo ya va en `pricing`). */
+  shippingAddress: ShippingAddress;
+  shippingZone: ShippingZone;
+}
+
+export type SaveAddressOutcome =
+  | { kind: 'saved'; address: Address }
+  | { kind: 'not-found' }
+  | { kind: 'too-many' };
+
+/** Qué pedidos listar: los de un cliente o todos (staff), opcionalmente por estado. */
+export interface OrderFilter {
+  customerId: string | null;
+  status?: OrderStatus;
 }
 
 export type CreateOrderOutcome =
@@ -76,6 +93,8 @@ export interface SagaOrder {
   paymentMethod: PaymentMethod | null;
   correlationId: string | null;
   items: { bookId: string; quantity: number }[];
+  /** Transportadora y guía, una vez despachado. */
+  shipment: { carrier: string; trackingNumber: string } | null;
 }
 
 export interface TransitionRequest {
@@ -86,6 +105,8 @@ export interface TransitionRequest {
   failureReason?: string;
   /** El token de pago es de un solo uso: se borra cuando ya no hace falta. */
   clearPaymentMethod?: boolean;
+  /** Al pasar a SHIPPED: transportadora y guía (y la fecha de despacho). */
+  shipment?: { carrier: string; trackingNumber: string };
 }
 
 /**
@@ -115,9 +136,20 @@ export interface OrdersRepository {
   createOrderFromCart(order: NewOrder): Promise<CreateOrderOutcome>;
   getOrder(orderId: string): Promise<Order | null>;
   listOrders(
-    customerId: string | null,
+    filter: OrderFilter,
     pagination: Pagination,
   ): Promise<Page<OrderSummary>>;
+
+  listAddresses(customerId: string): Promise<Address[]>;
+  getAddress(customerId: string, id: string): Promise<Address | null>;
+  /** Crea (id null) o reemplaza una dirección del cliente, con tope de direcciones. */
+  saveAddress(
+    customerId: string,
+    id: string | null,
+    address: ShippingAddress,
+    max: number,
+  ): Promise<SaveAddressOutcome>;
+  deleteAddress(customerId: string, id: string): Promise<boolean>;
 
   /** Cambio de estado condicional (solo desde `from`) + entrada en el historial. */
   transition(request: TransitionRequest): Promise<TransitionOutcome>;
@@ -146,4 +178,5 @@ export const ORDERS_PORTS = {
   REPOSITORY: Symbol('OrdersRepository'),
   MESSENGER: Symbol('SagaMessenger'),
   PROMOTIONS: Symbol('PromotionsPricing'),
+  SHIPPING_RATES: Symbol('ShippingRates'),
 } as const;
