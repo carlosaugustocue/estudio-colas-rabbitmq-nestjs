@@ -8,9 +8,8 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { IncomingMessage } from 'node:http';
 import { IS_PUBLIC, type AuthenticatedRequest } from './decorators.js';
+import { BEARER } from '../rpc/actor-token.context.js';
 import { JWT_VERIFIER, type JwtVerifier } from './jwt-verifier.js';
-
-const BEARER = /^Bearer ([A-Za-z0-9._-]+)$/;
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {

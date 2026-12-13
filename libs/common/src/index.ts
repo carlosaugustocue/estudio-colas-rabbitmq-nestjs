@@ -8,3 +8,4 @@ export * from './health/service-health.controller.js';
 export * from './bootstrap/bootstrap-service.js';
 export * from './crypto/webhook-signature.js';
 export * from './config/pem.js';
+export * from './auth/access-token-verifier.js';

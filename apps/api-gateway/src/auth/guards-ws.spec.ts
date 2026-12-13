@@ -27,7 +27,9 @@ describe('guards globales con mensajes de WebSocket', () => {
   });
 
   it('RolesGuard tampoco', () => {
-    const guard = new RolesGuard({ getAllAndOverride: vi.fn() } as unknown as Reflector);
+    const guard = new RolesGuard({
+      getAllAndOverride: vi.fn(),
+    } as unknown as Reflector);
     expect(guard.canActivate(wsContext)).toBe(true);
   });
 });

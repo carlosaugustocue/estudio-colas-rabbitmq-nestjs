@@ -48,29 +48,58 @@ describe('PushRegistry', () => {
   afterEach(() => vi.useRealTimers());
 
   it('entrega solo al usuario destinatario, en todas sus pestañas', () => {
-    const [ana1, ana2, beto] = [new FakeSocket(), new FakeSocket(), new FakeSocket()];
+    const [ana1, ana2, beto] = [
+      new FakeSocket(),
+      new FakeSocket(),
+      new FakeSocket(),
+    ];
     registry.authenticate(ana1, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
     registry.authenticate(ana2, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
     registry.authenticate(beto, { userId: BETO, role: 'CUSTOMER' }, inAnHour());
 
     expect(registry.deliver(created({ userId: ANA }))).toBe(2);
-    expect(ana1.sent[0]).toMatchObject({ event: 'notification', data: { type: 'ORDER_CONFIRMED' } });
+    expect(ana1.sent[0]).toMatchObject({
+      event: 'notification',
+      data: { type: 'ORDER_CONFIRMED' },
+    });
     expect(beto.sent).toHaveLength(0);
   });
 
   it('un aviso por rol llega a todos los conectados con ese rol', () => {
-    const [admin, bodega, cliente] = [new FakeSocket(), new FakeSocket(), new FakeSocket()];
+    const [admin, bodega, cliente] = [
+      new FakeSocket(),
+      new FakeSocket(),
+      new FakeSocket(),
+    ];
     registry.authenticate(admin, { userId: ANA, role: 'ADMIN' }, inAnHour());
-    registry.authenticate(bodega, { userId: BETO, role: 'WAREHOUSE' }, inAnHour());
-    registry.authenticate(cliente, { userId: BETO, role: 'CUSTOMER' }, inAnHour());
-    expect(registry.deliver(created({ roles: ['ADMIN', 'WAREHOUSE'] }))).toBe(2);
+    registry.authenticate(
+      bodega,
+      { userId: BETO, role: 'WAREHOUSE' },
+      inAnHour(),
+    );
+    registry.authenticate(
+      cliente,
+      { userId: BETO, role: 'CUSTOMER' },
+      inAnHour(),
+    );
+    expect(registry.deliver(created({ roles: ['ADMIN', 'WAREHOUSE'] }))).toBe(
+      2,
+    );
     expect(cliente.sent).toHaveLength(0);
   });
 
   it('cierra la conexión cuando vence el token, y renovar el token la mantiene', () => {
     const socket = new FakeSocket();
-    registry.authenticate(socket, { userId: ANA, role: 'CUSTOMER' }, new Date(Date.now() + 1000));
-    registry.authenticate(socket, { userId: ANA, role: 'CUSTOMER' }, new Date(Date.now() + 5000));
+    registry.authenticate(
+      socket,
+      { userId: ANA, role: 'CUSTOMER' },
+      new Date(Date.now() + 1000),
+    );
+    registry.authenticate(
+      socket,
+      { userId: ANA, role: 'CUSTOMER' },
+      new Date(Date.now() + 5000),
+    );
     vi.advanceTimersByTime(2000);
     expect(socket.closed).toBeNull();
     vi.advanceTimersByTime(4000);
@@ -79,8 +108,12 @@ describe('PushRegistry', () => {
   });
 
   it(`más de ${MAX_SOCKETS_PER_USER} conexiones del mismo usuario: se cierra la más vieja`, () => {
-    const sockets = Array.from({ length: MAX_SOCKETS_PER_USER + 1 }, () => new FakeSocket());
-    for (const s of sockets) registry.authenticate(s, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
+    const sockets = Array.from(
+      { length: MAX_SOCKETS_PER_USER + 1 },
+      () => new FakeSocket(),
+    );
+    for (const s of sockets)
+      registry.authenticate(s, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
     expect(sockets[0]?.closed?.code).toBe(CLOSE_CODES.TOO_MANY_CONNECTIONS);
     expect(sockets.slice(1).every((s) => s.closed === null)).toBe(true);
     expect(registry.size).toBe(MAX_SOCKETS_PER_USER);
@@ -92,7 +125,11 @@ describe('PushRegistry', () => {
       throw new Error('EPIPE');
     };
     const ok = new FakeSocket();
-    registry.authenticate(broken, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
+    registry.authenticate(
+      broken,
+      { userId: ANA, role: 'CUSTOMER' },
+      inAnHour(),
+    );
     registry.authenticate(ok, { userId: ANA, role: 'CUSTOMER' }, inAnHour());
     expect(registry.deliver(created({ userId: ANA }))).toBe(1);
     expect(registry.size).toBe(1);
@@ -108,7 +145,9 @@ describe('PushGateway', () => {
     vi.useFakeTimers();
     registry = new PushRegistry();
     verify = vi.fn();
-    gateway = new PushGateway(registry, { verifyWithExpiry: verify } as unknown as JwtVerifier);
+    gateway = new PushGateway(registry, {
+      verifyWithExpiry: verify,
+    } as unknown as JwtVerifier);
   });
   afterEach(() => vi.useRealTimers());
 
@@ -116,9 +155,15 @@ describe('PushGateway', () => {
     const socket = new FakeSocket();
     gateway.handleConnection(socket);
     const expiresAt = inAnHour();
-    verify.mockResolvedValue({ claims: { sub: ANA, email: 'a@b.co', role: 'CUSTOMER' }, expiresAt });
+    verify.mockResolvedValue({
+      claims: { sub: ANA, email: 'a@b.co', role: 'CUSTOMER' },
+      expiresAt,
+    });
     const reply = await gateway.authenticate(socket, { token: 'jwt' });
-    expect(reply).toEqual({ event: 'ready', data: { expiresAt: expiresAt.toISOString() } });
+    expect(reply).toEqual({
+      event: 'ready',
+      data: { expiresAt: expiresAt.toISOString() },
+    });
     vi.advanceTimersByTime(AUTH_DEADLINE_MS + 1);
     expect(socket.closed).toBeNull();
   });

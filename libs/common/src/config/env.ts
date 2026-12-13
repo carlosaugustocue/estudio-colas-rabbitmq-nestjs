@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pemEnvShape } from './pem.js';
 
 export const baseEnvSchema = z.object({
   NODE_ENV: z
@@ -20,6 +21,12 @@ export const rabbitEnvSchema = z.object({
   RABBITMQ_PORT: z.coerce.number().int().positive(),
   RABBITMQ_VHOST: z.string().min(1),
   RABBITMQ_PREFETCH: z.coerce.number().int().positive().default(10),
+  /**
+   * Llave pública de los access tokens (contenido o archivo). Todo servicio
+   * del bus la necesita para verificar la identidad que llega en cada RPC; si
+   * falta, el servicio no arranca (lo comprueba MessagingModule).
+   */
+  ...pemEnvShape('JWT_PUBLIC_KEY'),
 });
 
 export const redisEnvSchema = z.object({

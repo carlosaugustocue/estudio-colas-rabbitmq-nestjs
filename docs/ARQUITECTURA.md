@@ -245,7 +245,7 @@ estudio-colas-rabbitmq-nestjs/
 - **Stock sin carreras**: el movimiento bloquea la fila del libro (`SELECT … FOR UPDATE`) y descuenta con un `UPDATE` condicional (`on_hand + delta >= reserved`). Los `CHECK` de la tabla son la última defensa.
 - **Kardex de solo inserción**: un trigger impide editar o borrar movimientos; un error se corrige con un ajuste.
 - **Composición en el gateway**: `GET /books` pide los libros a catalog y la disponibilidad a inventory. Si inventory no responde en 1,5 s, los libros salen con `availability: null` en lugar de fallar.
-- **Confianza interna**: los servicios vuelven a comprobar el rol del `actor` que manda el gateway, pero no pueden verificar que el gateway sea quien lo envía: cualquier servicio con acceso a RabbitMQ podría hacerse pasar por él. Se acepta en este proyecto de estudio; en producción se firmaría el actor (por ejemplo, reenviando el JWT).
+- ~~**Confianza interna**: cualquier servicio con acceso a RabbitMQ podía mandar un `actor` falso~~: resuelto con la identidad firmada de la fase 7 (sección 17).
 - **Pendiente**: la tabla inbox crece sin límite (hará falta limpiarla por antigüedad) y la búsqueda usa `ILIKE` sin índice de trigramas, suficiente para un catálogo pequeño.
 
 ---
@@ -449,4 +449,38 @@ Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban
 **Qué no cambia.** Las respuestas RPC y los comandos de reintento/DLQ siguen yendo directo por RabbitMQ: no anuncian un cambio guardado.
 
 **Cómo inspeccionarlo.** En la base de cada servicio: `select count(*) from nest_outbox.messages` (pendientes de enviar; normalmente 0) y `select * from nest_outbox.dead_letters` (los que se rindieron tras 20 intentos).
+
+## 17. Fase 7: identidad firmada entre servicios
+
+**El problema.** Cada RPC del gateway lleva `actor: { id, role }` y los servicios deciden con él ("solo ADMIN crea libros"). Pero cualquiera con credenciales de RabbitMQ puede publicar en `bookstore.rpc`: un servicio comprometido (por ejemplo orders) podía pedirle a catalog o a inventory cualquier cosa "como ADMIN".
+
+**La solución: el token del usuario viaja con la petición.** El gateway reenvía el access token del usuario (el JWT RS256 que firma auth) en el header `x-actor-token`. Cada servicio lo verifica con la **llave pública** y exige que su usuario y su rol coincidan con el `actor` declarado:
+
+```
+cliente ──Bearer JWT──► gateway ──RPC { actor } + x-actor-token──► catalog
+                         (verifica)                                  │ RpcIdentityInterceptor:
+                                                                     │  firma RS256 de auth, iss, aud, exp
+                                                                     │  token.sub == actor.id
+                                                                     │  token.role == actor.role
+                                                                     ▼  si no → FORBIDDEN (no llega al handler)
+```
+
+**Por qué el token del usuario y no una firma propia del gateway.** Solo auth tiene la llave privada. Ni el gateway ni ningún otro servicio pueden fabricar un token de ADMIN, así que comprometer el gateway tampoco basta. Y un servicio comprometido no puede copiar tokens ajenos: su usuario de RabbitMQ solo lee sus propias colas.
+
+**Piezas.**
+
+| Pieza | Dónde | Qué hace |
+|---|---|---|
+| `AccessTokenVerifier` | `libs/common` | El verificador RS256 que antes vivía en el gateway: algoritmo fijo, emisor, audiencia y vencimiento. Ahora también lo usan los servicios, con 30 s de tolerancia por relojes desfasados. |
+| `RpcIdentityInterceptor` | `libs/messaging` | Interceptor global (`APP_INTERCEPTOR`) que registra `MessagingModule`, así que cubre los 34 handlers RPC sin tocarlos. Solo actúa en RPC (mensajes con `replyTo`) que declaran `actor` o `actorId`; las consultas públicas y los eventos pasan. Un `actor` mal formado nunca cuenta como "público". |
+| `ActorTokenContext` + middleware | gateway | Guarda el token de la petición HTTP en AsyncLocalStorage; `RpcClient` lo añade a cada RPC sin que los controladores lo pasen a mano. |
+
+**Configuración.** Todo servicio del bus necesita `JWT_PUBLIC_KEY` (contenido) o `JWT_PUBLIC_KEY_PATH` (archivo); sin ella no arranca. En local ya está en `.env` y los contenedores montan `secrets/jwt`. En Railway, `deploy.sh setup` la pone en los 8 servicios del bus. El token nunca se registra: el logger censura `x-actor-token`.
+
+**Límites que se aceptan.**
+- Un cambio de rol se aplica cuando vence el token (como mucho 15 minutos), igual que en el gateway.
+- La firma cubre la identidad, no el contenido de la petición: quien tenga un token válido de un usuario podría pedir otras cosas en su nombre mientras no venza. Por eso importa que nadie más pueda leer las colas.
+- Los comandos y eventos de la saga no llevan usuario: los emite un servicio por su cuenta. Su protección son los permisos de RabbitMQ por servicio y la idempotencia de quien los recibe.
+
+**Cómo probarlo.** `./scripts/smoke-identity.sh` publica directamente en `bookstore.rpc` con las credenciales de orders. Sin token, con el token de una clienta o con una firma alterada, catalog responde FORBIDDEN. Con el token real del admin, la identidad pasa (y la petición vacía la frena la validación).
 

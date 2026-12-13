@@ -213,7 +213,11 @@ setup() {
   set_vars api-gateway GATEWAY_PORT=3000 TRUST_PROXY_HOPS=1 \
     "REDIS_HOST=$(ref Redis REDISHOST)" "REDIS_PORT=$(ref Redis REDISPORT)" \
     "REDIS_PASSWORD=$(ref Redis REDISPASSWORD)"
-  set_var_stdin api-gateway JWT_PUBLIC_KEY "$JWT_DIR/public.pem"
+  # Llave pública en todos los servicios del bus: cada uno verifica el token
+  # del usuario que llega en cada RPC (identidad firmada, fase 7).
+  for svc in api-gateway auth catalog inventory orders promotions payments notifications; do
+    set_var_stdin "$svc" JWT_PUBLIC_KEY "$JWT_DIR/public.pem"
+  done
 
   set_vars auth AUTH_PORT=3001 JWT_KEY_ID=libreria-railway-1 JWT_ACCESS_TTL_SECONDS=900 \
     "AUTH_BOOTSTRAP_ADMIN_EMAIL=$AUTH_BOOTSTRAP_ADMIN_EMAIL" \

@@ -17,7 +17,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
-| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada, rate limit en Redis, Swagger, observabilidad, e2e | en curso |
+| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis, Swagger, observabilidad, e2e | en curso |
 
 ## Requisitos
 
@@ -356,3 +356,8 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Correos sin inyección de HTML**: cada valor (por ejemplo, el nombre del usuario) se escapa al maquetar el correo.
 - **Límites**: mensajes del WebSocket de máximo 8 KiB y 5 conexiones por usuario.
 - **SMTP con TLS en producción** (`SMTP_STARTTLS=required`); credenciales solo por variables de entorno.
+
+## Seguridad de la fase 7
+
+- **Identidad firmada en cada RPC**: el gateway reenvía el token del usuario (`x-actor-token`) y cada servicio verifica la firma de auth y que coincida con el `actor`. Un servicio comprometido ya no puede pedir nada "como ADMIN". Prueba: `./scripts/smoke-identity.sh`.
+- **Ningún evento se pierde**: Outbox transaccional en cada servicio (ver `docs/ARQUITECTURA.md`, secciones 16 y 17).

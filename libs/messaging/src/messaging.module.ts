@@ -1,5 +1,6 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import {
   RabbitMQModule,
   type RabbitMQConfig,
@@ -9,6 +10,11 @@ import {
   EXCHANGE_TYPES,
   type ServiceName,
 } from '@bookstore/contracts';
+import { AccessTokenVerifier, loadPem } from '@bookstore/common';
+import {
+  ACCESS_TOKEN_VERIFIER,
+  RpcIdentityInterceptor,
+} from './identity/rpc-identity.interceptor.js';
 import { MessageConsumer } from './consumer.js';
 import { deadLetterQueueName } from './dead-letter.js';
 import {
@@ -133,6 +139,17 @@ export class MessagingModule {
         { provide: MESSAGING_SERVICE_NAME, useValue: options.service },
         EventPublisher,
         MessageConsumer,
+        // Identidad firmada: verifica el token del usuario en cada RPC con
+        // `actor`. Sin la llave pública, el servicio no arranca.
+        {
+          provide: ACCESS_TOKEN_VERIFIER,
+          inject: [ConfigService],
+          useFactory: (config: ConfigService) =>
+            new AccessTokenVerifier(
+              loadPem((key) => config.get<string>(key), 'JWT_PUBLIC_KEY'),
+            ),
+        },
+        { provide: APP_INTERCEPTOR, useClass: RpcIdentityInterceptor },
       ],
       exports: [
         RabbitMQModule,

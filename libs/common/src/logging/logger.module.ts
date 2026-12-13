@@ -49,6 +49,7 @@ export function createLoggerModule(
               'res.headers["set-cookie"]',
               '*.password',
               '*.token',
+              '*["x-actor-token"]',
               '*.cardNumber',
             ],
             censor: '[REDACTED]',

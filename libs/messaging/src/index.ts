@@ -11,3 +11,5 @@ export * from './outbox/outbox-message.js';
 export * from './outbox/outbox-publisher.service.js';
 export * from './outbox/rabbit-outbox.transport.js';
 export * from './outbox/outbox-messaging.module.js';
+export * from './identity/claimed-identity.js';
+export * from './identity/rpc-identity.interceptor.js';

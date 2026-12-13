@@ -39,6 +39,12 @@ export const MESSAGE_HEADERS = {
   CAUSATION_ID: 'x-causation-id',
   SCHEMA_VERSION: 'x-schema-version',
   OCCURRED_AT: 'x-occurred-at',
+  /**
+   * En RPC: el access token del usuario (firmado por auth, RS256). El servicio
+   * que recibe lo verifica con la llave pública y comprueba que coincida con
+   * el `actor` de la petición. Nunca se registra en los logs.
+   */
+  ACTOR_TOKEN: 'x-actor-token',
 } as const;
 
 /** Datos de trazado que un servicio pasa al publicar un mensaje provocado por otro. */

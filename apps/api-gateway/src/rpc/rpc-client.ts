@@ -13,6 +13,8 @@ import {
   type RpcResult,
 } from '@bookstore/contracts';
 
+import { ActorTokenContext } from './actor-token.context.js';
+
 const RPC_TIMEOUT_MS = 5_000;
 
 const STATUS_BY_CODE: Record<RpcErrorCode, HttpStatus> = {
@@ -37,7 +39,10 @@ export const httpStatusForRpcError = (code: RpcErrorCode): HttpStatus =>
 export class RpcClient {
   private readonly logger = new Logger(RpcClient.name);
 
-  constructor(private readonly amqp: AmqpConnection) {}
+  constructor(
+    private readonly amqp: AmqpConnection,
+    private readonly actorToken: ActorTokenContext,
+  ) {}
 
   async call<T>(
     routingKey: string,
@@ -54,9 +59,7 @@ export class RpcClient {
         timeout: timeoutMs,
         // Si nadie la atiende a tiempo, RabbitMQ la descarta: nadie procesará una petición que ya expiró.
         expiration: timeoutMs,
-        headers: correlationId
-          ? { [MESSAGE_HEADERS.CORRELATION_ID]: correlationId }
-          : {},
+        headers: this.headers(correlationId),
       });
     } catch (error: unknown) {
       this.logger.error({
@@ -81,5 +84,19 @@ export class RpcClient {
       );
     }
     return result.data;
+  }
+
+  /**
+   * correlationId para el trazado y el token del usuario para la identidad
+   * firmada: el servicio que recibe lo verifica y lo compara con el `actor`.
+   */
+  private headers(correlationId?: string): Record<string, string> {
+    const token = this.actorToken.current;
+    return {
+      ...(correlationId
+        ? { [MESSAGE_HEADERS.CORRELATION_ID]: correlationId }
+        : {}),
+      ...(token ? { [MESSAGE_HEADERS.ACTOR_TOKEN]: token } : {}),
+    };
   }
 }
