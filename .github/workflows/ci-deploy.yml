@@ -102,7 +102,8 @@ jobs:
         run: railway up "infra/${{ matrix.service }}" --path-as-root --service "${{ matrix.service }}" --ci
 
   deploy-apps:
-    name: Desplegar ${{ matrix.service }}
+    # Nombre fijo por lo mismo que deploy-infra; al correr queda "Desplegar servicio (auth)", etc.
+    name: Desplegar servicio
     needs: [checks, changes, deploy-infra]
     if: >-
       always() && github.ref == 'refs/heads/main' &&
