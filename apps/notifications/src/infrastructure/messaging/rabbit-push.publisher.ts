@@ -8,13 +8,13 @@ import {
   type NotificationCreatedPayload,
   type Recipient,
 } from '@bookstore/contracts';
-import { EventPublisher } from '@bookstore/messaging';
+import { OutboxPublisher } from '@bookstore/messaging';
 import type { PushPublisher } from '../../domain/ports.js';
 
-/** Anuncia el aviso; cada instancia del gateway lo empuja a sus WebSockets. */
+/** Anuncia el aviso por el outbox; cada instancia del gateway lo empuja a sus WebSockets. */
 @Injectable()
 export class RabbitPushPublisher implements PushPublisher {
-  constructor(private readonly publisher: EventPublisher) {}
+  constructor(private readonly publisher: OutboxPublisher) {}
 
   async publish(
     notification: Notification,

@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import type { AuthSession, RpcResult } from '@bookstore/contracts';
 import { AuthService } from './auth.service.js';
 import { SECURITY_POLICY } from './security-policy.js';
@@ -28,6 +29,7 @@ function setup() {
     deps.tokens,
     deps.events,
     deps.clock,
+    passthroughUnitOfWork,
   );
   return { service, ...deps };
 }

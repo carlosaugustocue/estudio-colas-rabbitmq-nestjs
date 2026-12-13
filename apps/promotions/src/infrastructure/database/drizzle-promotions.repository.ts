@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, lt, ne, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { DATABASE } from '@bookstore/common';
+import { TransactionContext } from '@bookstore/common';
 import type {
   BookSnapshotEvent,
   Pagination,
@@ -68,7 +68,12 @@ const columnsOf = (d: PromotionDefinition) => ({
 
 @Injectable()
 export class DrizzlePromotionsRepository implements PromotionsRepository {
-  constructor(@Inject(DATABASE) private readonly db: Db) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): Db {
+    return this.transactions.db as unknown as Db;
+  }
 
   async create(
     definition: PromotionDefinition,

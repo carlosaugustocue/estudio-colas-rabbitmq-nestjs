@@ -11,7 +11,11 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
+import {
+  DeadLettersModule,
+  MessagingModule,
+  OutboxMessagingModule,
+} from '@bookstore/messaging';
 import { paymentsEnvSchema } from './config/payments.env.js';
 import { PaymentsService } from './domain/payments.service.js';
 import { PAYMENTS_PORTS } from './domain/ports.js';
@@ -42,6 +46,7 @@ const CONSUMER_QUEUES = [PAYMENT_COMMANDS_QUEUE];
       service: 'payments',
       consumerQueues: CONSUMER_QUEUES,
     }),
+    OutboxMessagingModule.forService(),
     DeadLettersModule.forService({
       service: 'payments',
       queues: CONSUMER_QUEUES,

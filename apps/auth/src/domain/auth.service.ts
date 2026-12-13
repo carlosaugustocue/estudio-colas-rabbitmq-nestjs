@@ -13,6 +13,7 @@ import {
   type RpcResult,
   type TokenPair,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   AUTH_PORTS,
   EmailTakenError,
@@ -53,6 +54,7 @@ export class AuthService {
     @Inject(AUTH_PORTS.TOKENS) private readonly tokens: TokenIssuer,
     @Inject(AUTH_PORTS.EVENTS) private readonly events: AuthEventsPublisher,
     @Inject(AUTH_PORTS.CLOCK) private readonly clock: Clock,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   async register(
@@ -60,13 +62,18 @@ export class AuthService {
     correlationId?: string,
   ): Promise<RpcResult<AuthSession>> {
     try {
-      const user = await this.users.create({
-        email: req.email,
-        fullName: req.fullName,
-        passwordHash: await this.hasher.hash(req.password),
-        role: 'CUSTOMER',
+      // Hash fuera de la transacción: es lento (argon2) y no toca la base.
+      const passwordHash = await this.hasher.hash(req.password);
+      const user = await this.unitOfWork.run(async () => {
+        const created = await this.users.create({
+          email: req.email,
+          fullName: req.fullName,
+          passwordHash,
+          role: 'CUSTOMER',
+        });
+        await this.events.userRegistered(created, correlationId);
+        return created;
       });
-      await this.events.userRegistered(user, correlationId);
       return rpcOk(await this.startSession(user));
     } catch (error: unknown) {
       if (error instanceof EmailTakenError) {
@@ -161,16 +168,18 @@ export class AuthService {
       return rpcFail('NOT_FOUND', 'Usuario no encontrado');
     }
 
-    await this.users.updateRole(target.id, req.role);
-    await this.events.roleChanged(
-      {
-        userId: target.id,
-        previousRole: target.role,
-        newRole: req.role,
-        changedBy: actor.id,
-      },
-      correlationId,
-    );
+    await this.unitOfWork.run(async () => {
+      await this.users.updateRole(target.id, req.role);
+      await this.events.roleChanged(
+        {
+          userId: target.id,
+          previousRole: target.role,
+          newRole: req.role,
+          changedBy: actor.id,
+        },
+        correlationId,
+      );
+    });
     return rpcOk(toPublicUser({ ...target, role: req.role }));
   }
 

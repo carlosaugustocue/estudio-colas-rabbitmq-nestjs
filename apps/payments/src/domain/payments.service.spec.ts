@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { randomUUID } from 'node:crypto';
 import type {
   ChargePaymentCommand,
@@ -38,7 +39,12 @@ function setup(activeName: 'simulator' | 'stripe' = 'simulator') {
   const provider = new FakeProvider(activeName);
   const events = new RecordingPaymentEvents();
   const registry = new FakeRegistry(provider);
-  const service = new PaymentsService(payments, registry, events);
+  const service = new PaymentsService(
+    payments,
+    registry,
+    events,
+    passthroughUnitOfWork,
+  );
   const reconciliation = new ReconciliationService(payments, registry, service);
   return { service, reconciliation, payments, provider, events };
 }

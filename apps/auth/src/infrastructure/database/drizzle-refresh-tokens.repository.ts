@@ -1,15 +1,21 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { TransactionContext } from '@bookstore/common';
 import { and, eq, isNull } from 'drizzle-orm';
 import type {
   RefreshTokenRecord,
   RefreshTokenRepository,
 } from '../../domain/ports.js';
-import { AUTH_DB, type AuthDatabase } from './auth-database.js';
+import { type AuthDatabase } from './auth-database.js';
 import { refreshTokens } from './schema.js';
 
 @Injectable()
 export class DrizzleRefreshTokensRepository implements RefreshTokenRepository {
-  constructor(@Inject(AUTH_DB) private readonly db: AuthDatabase) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): AuthDatabase {
+    return this.transactions.db as unknown as AuthDatabase;
+  }
 
   async create(token: {
     userId: string;

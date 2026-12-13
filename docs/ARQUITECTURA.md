@@ -257,7 +257,7 @@ estudio-colas-rabbitmq-nestjs/
 - **Checkout asíncrono**: `POST /orders/checkout` responde 202 con el pedido `PENDING` en milisegundos; reservar, cobrar y confirmar ocurre por colas. El cliente consulta el pedido o recibe cada cambio por push (fase 6).
 - **Reserva todo o nada**: si falta un solo libro, no se aparta ninguno. Un pedido puede tomar unidades de varias bodegas (empieza por la que tiene más). Los libros se bloquean siempre en el mismo orden (por id) para evitar deadlocks entre dos compras simultáneas.
 - **Reserva → venta**: reservar sube `reserved`; confirmar descuenta `on_hand` y `reserved` y deja un movimiento `SALE` en el kardex; liberar solo baja `reserved`.
-- **"Cambiar estado y luego publicar"**: si RabbitMQ falla justo después de cambiar el estado, el mensaje se reintenta, la transición responde "ya estaba ahí" y el comando se vuelve a enviar. Por eso todos los que reciben comandos son idempotentes (inventory por `orderId` y estado de la reserva, payments por `orderId`). En orders no hace falta inbox: el estado del pedido ya dice qué se hizo. El patrón Outbox (fase 7) cerrará el hueco que queda: un fallo entre crear el pedido y enviar `inventory.reserve` lo deja en `PENDING`.
+- **"Cambiar estado y luego publicar"**: si RabbitMQ falla justo después de cambiar el estado, el mensaje se reintenta, la transición responde "ya estaba ahí" y el comando se vuelve a enviar. Por eso todos los que reciben comandos son idempotentes (inventory por `orderId` y estado de la reserva, payments por `orderId`). En orders no hace falta inbox: el estado del pedido ya dice qué se hizo. Ese hueco (un fallo entre crear el pedido y enviar `inventory.reserve` lo dejaba en `PENDING`) lo cerró el Outbox de la fase 7: ver sección 16.
 - **Payments independiente**: no sabe qué es un libro. Recibe "cobra X por el pedido Y", llama a la pasarela por HTTP y espera el resultado por webhook, como con Stripe o Wompi. Si la pasarela no responde o da 5xx, el comando vuelve a la cola (hasta 5 entregas, luego DLQ); un 4xx (token inválido) es definitivo. Reintentos con espera, timeout, circuit breaker y reembolsos llegan en la fase 4.
 - **Fan-out del catálogo**: orders guarda su propia copia de los libros desde los mismos eventos `book.*` que usa inventory, en otra cola (`orders.catalog-books`). Basta la versión para ser idempotente.
 - **Carrito en Postgres** en lugar de Redis: sobrevive a reinicios, no necesita otro permiso y el checkout lo copia al pedido en la misma transacción.
@@ -379,7 +379,7 @@ Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban
 
 - Los avisos no caducan: falta una limpieza periódica (por ejemplo, borrar los leídos de más de 90 días).
 - Las preferencias (qué avisos quiere recibir cada usuario por correo) no existen todavía.
-- Si notifications falla justo después de guardar el aviso y antes de anunciarlo, el push sale en el reintento, no se pierde; pero si RabbitMQ pierde el anuncio, ese aviso solo se verá en la bandeja (Outbox en la fase 7).
+- ~~Si RabbitMQ pierde el anuncio de un aviso, solo se ve en la bandeja~~: resuelto con el Outbox de la fase 7 (sección 16).
 
 ## 15. Contenedores y despliegue en Railway (adelanto de la fase 7)
 
@@ -407,3 +407,46 @@ Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban
 - **Simulador en una demo pública.** `NODE_ENV=production` sigue prohibiendo el
   simulador salvo con `PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION=true`, un permiso
   explícito y visible en la configuración, nunca un valor por defecto.
+
+## 16. Fase 7: Outbox transaccional
+
+**El problema.** Hasta la fase 6 cada servicio guardaba en su base y *después* publicaba en RabbitMQ. Si el proceso moría o RabbitMQ fallaba entre las dos cosas, el cambio quedaba hecho pero nadie se enteraba: un pedido sin reserva de stock, un pago cobrado sin `payment.succeeded`, un libro que inventory no conocía.
+
+**La solución.** Con [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox.md) el evento se escribe en una tabla de la base del servicio (`nest_outbox.messages`) **en la misma transacción** que el cambio. O se guardan los dos, o ninguno. Un *relay* dentro del mismo servicio lee esa tabla y entrega a RabbitMQ:
+
+```
+ caso de uso ──► unitOfWork.run(() => {          relay (cada 1 s, o al instante tras el commit)
+                   repo.guardar(cambio)              │  reclama un lote con lease (SKIP LOCKED)
+                   outbox.add(evento) ───────────────┤  amqp.publish(...) con confirmación del broker
+                 })  ── COMMIT ──                    │  ✔ lo marca enviado   ✘ reintenta 1 s → 5 min
+                                                     ▼  (20 intentos → nest_outbox.dead_letters)
+                                                 RabbitMQ
+```
+
+**Piezas** (en las librerías compartidas):
+
+| Pieza | Dónde | Qué hace |
+|---|---|---|
+| `TransactionContext` / `UnitOfWork` | `libs/common` | Transacción "ambiental" con AsyncLocalStorage. Los repositorios leen `transactions.db` y participan solos; un `run()` anidado se une al de fuera y los `db.transaction()` internos pasan a ser savepoints. `afterCommit()` corre solo si la transacción confirma. |
+| `OutboxPublisher` | `libs/messaging` | Misma firma que `EventPublisher.publish` (y `publishDelayed` para temporizadores). Exige estar dentro de `unitOfWork.run()`: fuera, lanza error en vez de guardar un evento suelto. Tras el commit despierta al relay. |
+| `RabbitOutboxTransport` | `libs/messaging` | Lo que usa el relay. Publica con el `messageId` original (los consumidores ya deduplican por él) y en canal de confirmación: solo da el mensaje por enviado cuando RabbitMQ lo aceptó. Un mensaje mal formado va directo a `dead_letters`, sin reintentos. |
+| `OutboxMessagingModule.forService()` | `libs/messaging` | Registra el outbox con `PostgresOutboxStore` sobre la base del servicio. Migra el esquema `nest_outbox` al arrancar (con advisory lock: varias instancias migran una vez). |
+
+**Garantías.**
+- *Al menos una vez*: si RabbitMQ aceptó el mensaje pero el relay murió antes de anotarlo, sale otra vez con el **mismo** `messageId` y el consumidor descarta el duplicado (inbox de inventory, estados de la saga, idempotencia de payments).
+- *Orden por clave*: los mensajes con la misma `key` salen de uno en uno y en orden. Se usa el id del pedido en la saga, inventory y payments; el id del libro en catalog; el id del usuario en auth.
+- *Varias instancias*: el relay reclama lotes con un *lease*, así dos réplicas del mismo servicio no envían el mismo mensaje a la vez.
+
+**Qué va en cada unidad de trabajo.**
+- catalog: crear, editar o (des)activar un libro + sus `book.*`.
+- auth: registrar un usuario + `user.registered`; cambiar un rol + `user.role-changed`. El hash de la contraseña (lento) se calcula antes de abrir la transacción.
+- inventory: cada comando de la saga = registro en el inbox + cambio de stock + eventos (y alertas `stock.low`). Si algo falla, el inbox también se revierte y el mensaje se reintenta entero.
+- orders: el checkout (pedido + `inventory.reserve` + plazo de pago + `order.placed`, o la devolución de cupones si no se creó), cada paso de la saga y la cancelación.
+- payments: aplicar el resultado de un cobro o devolución + su evento. **La pasarela nunca se llama dentro de la transacción**: una llamada HTTP lenta no debe tener filas bloqueadas.
+- notifications: guardar el aviso + su anuncio push. El correo queda fuera (servidor externo lento).
+- promotions no publica eventos; el gateway y la diagnosis siguen publicando directo (no guardan nada).
+
+**Qué no cambia.** Las respuestas RPC y los comandos de reintento/DLQ siguen yendo directo por RabbitMQ: no anuncian un cambio guardado.
+
+**Cómo inspeccionarlo.** En la base de cada servicio: `select count(*) from nest_outbox.messages` (pendientes de enviar; normalmente 0) y `select * from nest_outbox.dead_letters` (los que se rindieron tras 20 intentos).
+

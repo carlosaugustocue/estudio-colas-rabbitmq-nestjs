@@ -15,6 +15,7 @@ import {
   type SetBookStatusRequest,
   type UpdateBookRequest,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   CATALOG_PORTS,
   IsbnTakenError,
@@ -70,6 +71,8 @@ const versionConflict = (current: BookRecord) =>
 /**
  * Reglas del catálogo. Cada cambio guardado se anuncia con un evento: el
  * catálogo no sabe quién lo escucha (hoy inventory; mañana promociones…).
+ * El cambio y su evento van en la misma unidad de trabajo (outbox): o se
+ * guardan los dos, o ninguno.
  */
 @Injectable()
 export class CatalogService {
@@ -77,6 +80,7 @@ export class CatalogService {
     @Inject(CATALOG_PORTS.BOOKS) private readonly books: BooksRepository,
     @Inject(CATALOG_PORTS.EVENTS)
     private readonly events: CatalogEventsPublisher,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   async create(
@@ -88,19 +92,24 @@ export class CatalogService {
     }
     let record: BookRecord;
     try {
-      record = await this.books.create(req.book);
+      // El ISBN repetido aborta la transacción: el error sale de run() (rollback)
+      // y se convierte en CONFLICT fuera de ella.
+      record = await this.unitOfWork.run(async () => {
+        const created = await this.books.create(req.book);
+        await this.events.bookChanged(
+          BOOK_EVENTS.CREATED,
+          created,
+          [],
+          correlationId,
+        );
+        return created;
+      });
     } catch (error: unknown) {
       if (error instanceof IsbnTakenError) {
         return rpcFail('CONFLICT', error.message);
       }
       throw error;
     }
-    await this.events.bookChanged(
-      BOOK_EVENTS.CREATED,
-      record,
-      [],
-      correlationId,
-    );
     return rpcOk(toBook(record));
   }
 
@@ -124,22 +133,28 @@ export class CatalogService {
       return rpcOk(toBook(current));
     }
 
-    const updated = await this.save(current, req.version, changes);
-    if (!updated) {
-      return versionConflict(current);
-    }
-    await this.events.bookChanged(
-      BOOK_EVENTS.UPDATED,
-      updated,
-      changedFields,
-      correlationId,
-    );
-    if (changes.priceCents !== undefined) {
-      await this.events.priceChanged(
-        updated,
-        current.priceCents,
+    const updated = await this.unitOfWork.run(async () => {
+      const saved = await this.save(current, req.version, changes);
+      if (!saved) {
+        return null;
+      }
+      await this.events.bookChanged(
+        BOOK_EVENTS.UPDATED,
+        saved,
+        changedFields,
         correlationId,
       );
+      if (changes.priceCents !== undefined) {
+        await this.events.priceChanged(
+          saved,
+          current.priceCents,
+          correlationId,
+        );
+      }
+      return saved;
+    });
+    if (!updated) {
+      return versionConflict(current);
     }
     return rpcOk(toBook(updated));
   }
@@ -163,18 +178,24 @@ export class CatalogService {
       return versionConflict(current);
     }
 
-    const updated = await this.save(current, req.version, {
-      active: req.active,
+    const updated = await this.unitOfWork.run(async () => {
+      const saved = await this.save(current, req.version, {
+        active: req.active,
+      });
+      if (!saved) {
+        return null;
+      }
+      await this.events.bookChanged(
+        req.active ? BOOK_EVENTS.REACTIVATED : BOOK_EVENTS.DEACTIVATED,
+        saved,
+        ['active'],
+        correlationId,
+      );
+      return saved;
     });
     if (!updated) {
       return versionConflict(current);
     }
-    await this.events.bookChanged(
-      req.active ? BOOK_EVENTS.REACTIVATED : BOOK_EVENTS.DEACTIVATED,
-      updated,
-      ['active'],
-      correlationId,
-    );
     return rpcOk(toBook(updated));
   }
 

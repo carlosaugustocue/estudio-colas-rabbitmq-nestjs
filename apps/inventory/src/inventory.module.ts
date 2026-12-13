@@ -10,7 +10,11 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
+import {
+  DeadLettersModule,
+  MessagingModule,
+  OutboxMessagingModule,
+} from '@bookstore/messaging';
 import { inventoryEnvSchema } from './config/inventory.env.js';
 import { InventoryService } from './domain/inventory.service.js';
 import { ReservationsService } from './domain/reservations.service.js';
@@ -44,6 +48,7 @@ const CONSUMER_QUEUES = [CATALOG_BOOKS_QUEUE, INVENTORY_COMMANDS_QUEUE];
       service: 'inventory',
       consumerQueues: CONSUMER_QUEUES,
     }),
+    OutboxMessagingModule.forService(),
     DeadLettersModule.forService({
       service: 'inventory',
       queues: CONSUMER_QUEUES,

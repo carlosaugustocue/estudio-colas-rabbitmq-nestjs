@@ -7,17 +7,16 @@ import {
   type UserRegisteredPayload,
   type UserRoleChangedPayload,
 } from '@bookstore/contracts';
-import { EventPublisher } from '@bookstore/messaging';
+import { OutboxPublisher } from '@bookstore/messaging';
 import type { AuthEventsPublisher, UserRecord } from '../../domain/ports.js';
 
 /**
- * Publica los eventos de auth. Nota: se publica después de guardar en la BD;
- * si RabbitMQ falla justo entre medio, el evento se pierde. El patrón Outbox
- * (fase 7) cierra ese hueco.
+ * Eventos de auth por el outbox: se guardan en la misma transacción que el
+ * usuario (o su cambio de rol) y el relay los entrega a RabbitMQ.
  */
 @Injectable()
 export class RabbitAuthEventsPublisher implements AuthEventsPublisher {
-  constructor(private readonly publisher: EventPublisher) {}
+  constructor(private readonly publisher: OutboxPublisher) {}
 
   async userRegistered(
     user: UserRecord,
@@ -36,6 +35,7 @@ export class RabbitAuthEventsPublisher implements AuthEventsPublisher {
         schemaVersion: USER_EVENTS_SCHEMA_VERSION,
         correlationId,
       },
+      { key: user.id },
     );
   }
 
@@ -57,6 +57,7 @@ export class RabbitAuthEventsPublisher implements AuthEventsPublisher {
         schemaVersion: USER_EVENTS_SCHEMA_VERSION,
         correlationId,
       },
+      { key: change.userId },
     );
   }
 }

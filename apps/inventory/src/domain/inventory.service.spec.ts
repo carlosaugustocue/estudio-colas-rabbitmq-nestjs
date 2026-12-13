@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { randomUUID } from 'node:crypto';
 import type {
   Actor,
@@ -19,7 +20,7 @@ function setup() {
   const repository = new InMemoryInventory();
   const events = new RecordingInventoryEvents();
   return {
-    service: new InventoryService(repository, events),
+    service: new InventoryService(repository, events, passthroughUnitOfWork),
     repository,
     events,
   };

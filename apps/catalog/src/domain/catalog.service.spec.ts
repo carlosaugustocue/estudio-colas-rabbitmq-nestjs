@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { randomUUID } from 'node:crypto';
 import type { Actor, Book, NewBook, RpcResult } from '@bookstore/contracts';
 import { CatalogService, effectiveChanges } from './catalog.service.js';
@@ -20,7 +21,11 @@ const cienAnos: NewBook = {
 function setup() {
   const books = new InMemoryBooks();
   const events = new RecordingCatalogEvents();
-  return { service: new CatalogService(books, events), books, events };
+  return {
+    service: new CatalogService(books, events, passthroughUnitOfWork),
+    books,
+    events,
+  };
 }
 
 function unwrap<T>(result: RpcResult<T>): T {

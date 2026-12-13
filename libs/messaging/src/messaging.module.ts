@@ -134,7 +134,12 @@ export class MessagingModule {
         EventPublisher,
         MessageConsumer,
       ],
-      exports: [RabbitMQModule, EventPublisher, MessageConsumer],
+      exports: [
+        RabbitMQModule,
+        EventPublisher,
+        MessageConsumer,
+        MESSAGING_SERVICE_NAME,
+      ],
     };
   }
 }

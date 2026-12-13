@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import {
   and,
   arrayContains,
@@ -11,7 +11,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { DATABASE, isUniqueViolation } from '@bookstore/common';
+import { TransactionContext, isUniqueViolation } from '@bookstore/common';
 import { normalizeIsbn, type NewBook } from '@bookstore/contracts';
 import {
   IsbnTakenError,
@@ -30,9 +30,12 @@ export const escapeLike = (text: string): string =>
 
 @Injectable()
 export class DrizzleBooksRepository implements BooksRepository {
-  constructor(
-    @Inject(DATABASE) private readonly db: NodePgDatabase<typeof schema>,
-  ) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): NodePgDatabase<typeof schema> {
+    return this.transactions.db as NodePgDatabase<typeof schema>;
+  }
 
   async create(book: NewBook): Promise<BookRecord> {
     try {

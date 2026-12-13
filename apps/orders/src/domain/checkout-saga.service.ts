@@ -15,6 +15,7 @@ import {
   type StockReservationFailedPayload,
   type StockReservedPayload,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import { traceFrom } from '@bookstore/messaging';
 import { orderEvent } from './orders.service.js';
 import {
@@ -59,6 +60,9 @@ export interface PaymentDeadline {
  * mensaje se reintenta: el estado ya cambió (outcome "already") y se vuelve a
  * publicar. Quien recibe es idempotente, así que repetir no hace daño.
  *
+ * Cada paso es una unidad de trabajo: el cambio de estado del pedido y los
+ * comandos o eventos que dispara se guardan juntos (outbox).
+ *
  * Lo que llega tarde se compensa: una reserva para un pedido ya cerrado se
  * libera, y un pago aprobado para un pedido que ya no lo espera se devuelve.
  */
@@ -69,222 +73,240 @@ export class CheckoutSagaService {
   constructor(
     @Inject(ORDERS_PORTS.REPOSITORY) private readonly orders: OrdersRepository,
     @Inject(ORDERS_PORTS.MESSENGER) private readonly messenger: SagaMessenger,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
-  async onStockReserved(
+  onStockReserved(
     event: StockReservedPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    const reserved = await this.orders.transition({
-      orderId: event.orderId,
-      from: ['PENDING'],
-      to: 'STOCK_RESERVED',
-      note: 'Stock reservado',
-    });
-    if (!moved(reserved)) {
-      if (
-        reserved.kind === 'ignored' &&
-        CLOSED_WITHOUT_SALE.includes(reserved.current)
-      ) {
-        // Se canceló o venció mientras inventario reservaba: se devuelven las unidades.
-        await this.messenger.command(
-          INVENTORY_COMMANDS.RELEASE,
-          { orderId: event.orderId, reason: `Pedido ${reserved.current}` },
-          traceFrom(meta),
-        );
-        return 'late-reservation-released';
+    return this.unitOfWork.run(async () => {
+      const reserved = await this.orders.transition({
+        orderId: event.orderId,
+        from: ['PENDING'],
+        to: 'STOCK_RESERVED',
+        note: 'Stock reservado',
+      });
+      if (!moved(reserved)) {
+        if (
+          reserved.kind === 'ignored' &&
+          CLOSED_WITHOUT_SALE.includes(reserved.current)
+        ) {
+          // Se canceló o venció mientras inventario reservaba: se devuelven las unidades.
+          await this.messenger.command(
+            INVENTORY_COMMANDS.RELEASE,
+            { orderId: event.orderId, reason: `Pedido ${reserved.current}` },
+            traceFrom(meta),
+          );
+          return 'late-reservation-released';
+        }
+        return this.skip('stock.reserved', event.orderId, reserved);
       }
-      return this.skip('stock.reserved', event.orderId, reserved);
-    }
-    const order = reserved.order;
-    if (!order.paymentMethod || !order.customerEmail) {
-      // No debería pasar: el medio de pago solo se borra al llegar a un estado final.
-      this.logger.error({ msg: 'Pedido sin medio de pago', orderId: order.id });
-      return 'missing-payment-method';
-    }
+      const order = reserved.order;
+      if (!order.paymentMethod || !order.customerEmail) {
+        // No debería pasar: el medio de pago solo se borra al llegar a un estado final.
+        this.logger.error({
+          msg: 'Pedido sin medio de pago',
+          orderId: order.id,
+        });
+        return 'missing-payment-method';
+      }
 
-    const charge: ChargePaymentCommand = {
-      orderId: order.id,
-      customerId: order.customerId,
-      customerEmail: order.customerEmail,
-      amountCents: order.totalCents,
-      currency: order.currency,
-      paymentMethod: order.paymentMethod,
-    };
-    await this.messenger.command(
-      PAYMENT_COMMANDS.CHARGE,
-      charge,
-      this.trace(order, meta),
-    );
-    await this.orders.transition({
-      orderId: order.id,
-      from: ['STOCK_RESERVED'],
-      to: 'PAYMENT_PENDING',
-      note: 'Cobro solicitado a pagos',
+      const charge: ChargePaymentCommand = {
+        orderId: order.id,
+        customerId: order.customerId,
+        customerEmail: order.customerEmail,
+        amountCents: order.totalCents,
+        currency: order.currency,
+        paymentMethod: order.paymentMethod,
+      };
+      await this.messenger.command(
+        PAYMENT_COMMANDS.CHARGE,
+        charge,
+        this.trace(order, meta),
+      );
+      await this.orders.transition({
+        orderId: order.id,
+        from: ['STOCK_RESERVED'],
+        to: 'PAYMENT_PENDING',
+        note: 'Cobro solicitado a pagos',
+      });
+      return 'charge-requested';
     });
-    return 'charge-requested';
   }
 
-  async onStockReservationFailed(
+  onStockReservationFailed(
     event: StockReservationFailedPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    const reason = 'No hay stock suficiente';
-    const rejected = await this.orders.transition({
-      orderId: event.orderId,
-      from: ['PENDING'],
-      to: 'REJECTED',
-      note: reason,
-      failureReason: reason,
-      clearPaymentMethod: true,
+    return this.unitOfWork.run(async () => {
+      const reason = 'No hay stock suficiente';
+      const rejected = await this.orders.transition({
+        orderId: event.orderId,
+        from: ['PENDING'],
+        to: 'REJECTED',
+        note: reason,
+        failureReason: reason,
+        clearPaymentMethod: true,
+      });
+      if (!moved(rejected)) {
+        return this.skip('stock.reservation-failed', event.orderId, rejected);
+      }
+      await this.messenger.event(
+        ORDER_EVENTS.REJECTED,
+        orderEvent(rejected.order, reason),
+        this.trace(rejected.order, meta),
+      );
+      return 'rejected';
     });
-    if (!moved(rejected)) {
-      return this.skip('stock.reservation-failed', event.orderId, rejected);
-    }
-    await this.messenger.event(
-      ORDER_EVENTS.REJECTED,
-      orderEvent(rejected.order, reason),
-      this.trace(rejected.order, meta),
-    );
-    return 'rejected';
   }
 
-  async onPaymentSucceeded(
+  onPaymentSucceeded(
     event: PaymentSucceededPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    const confirmed = await this.orders.transition({
-      orderId: event.orderId,
-      from: AWAITING_PAYMENT,
-      to: 'CONFIRMED',
-      note: 'Pago aprobado',
-      clearPaymentMethod: true,
-    });
-    if (!moved(confirmed)) {
-      if (confirmed.kind === 'ignored') {
-        // Cobró, pero el pedido ya no lo esperaba (venció, se canceló, se dio por fallido).
-        const refund: RefundPaymentCommand = {
-          orderId: event.orderId,
-          reason: `Pago recibido con el pedido en ${confirmed.current}`,
-        };
-        await this.messenger.command(
-          PAYMENT_COMMANDS.REFUND,
-          refund,
-          traceFrom(meta),
-        );
-        this.logger.warn({
-          msg: 'Pago aprobado para un pedido que no lo esperaba: se devuelve',
-          orderId: event.orderId,
-          status: confirmed.current,
-        });
-        return 'late-payment-refunded';
+    return this.unitOfWork.run(async () => {
+      const confirmed = await this.orders.transition({
+        orderId: event.orderId,
+        from: AWAITING_PAYMENT,
+        to: 'CONFIRMED',
+        note: 'Pago aprobado',
+        clearPaymentMethod: true,
+      });
+      if (!moved(confirmed)) {
+        if (confirmed.kind === 'ignored') {
+          // Cobró, pero el pedido ya no lo esperaba (venció, se canceló, se dio por fallido).
+          const refund: RefundPaymentCommand = {
+            orderId: event.orderId,
+            reason: `Pago recibido con el pedido en ${confirmed.current}`,
+          };
+          await this.messenger.command(
+            PAYMENT_COMMANDS.REFUND,
+            refund,
+            traceFrom(meta),
+          );
+          this.logger.warn({
+            msg: 'Pago aprobado para un pedido que no lo esperaba: se devuelve',
+            orderId: event.orderId,
+            status: confirmed.current,
+          });
+          return 'late-payment-refunded';
+        }
+        return this.skip('payment.succeeded', event.orderId, confirmed);
       }
-      return this.skip('payment.succeeded', event.orderId, confirmed);
-    }
-    const trace = this.trace(confirmed.order, meta);
-    await this.messenger.command(
-      INVENTORY_COMMANDS.COMMIT,
-      { orderId: event.orderId },
-      trace,
-    );
-    await this.messenger.event(
-      ORDER_EVENTS.CONFIRMED,
-      orderEvent(confirmed.order, null),
-      trace,
-    );
-    return 'confirmed';
+      const trace = this.trace(confirmed.order, meta);
+      await this.messenger.command(
+        INVENTORY_COMMANDS.COMMIT,
+        { orderId: event.orderId },
+        trace,
+      );
+      await this.messenger.event(
+        ORDER_EVENTS.CONFIRMED,
+        orderEvent(confirmed.order, null),
+        trace,
+      );
+      return 'confirmed';
+    });
   }
 
-  async onPaymentFailed(
+  onPaymentFailed(
     event: PaymentFailedPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    const reason = `Pago rechazado (${event.reason})`;
-    const failed = await this.orders.transition({
-      orderId: event.orderId,
-      from: AWAITING_PAYMENT,
-      to: 'PAYMENT_FAILED',
-      note: reason,
-      failureReason: reason,
-      clearPaymentMethod: true,
+    return this.unitOfWork.run(async () => {
+      const reason = `Pago rechazado (${event.reason})`;
+      const failed = await this.orders.transition({
+        orderId: event.orderId,
+        from: AWAITING_PAYMENT,
+        to: 'PAYMENT_FAILED',
+        note: reason,
+        failureReason: reason,
+        clearPaymentMethod: true,
+      });
+      if (!moved(failed)) {
+        return this.skip('payment.failed', event.orderId, failed);
+      }
+      const trace = this.trace(failed.order, meta);
+      // Compensación: se devuelven las unidades que se habían apartado.
+      await this.messenger.command(
+        INVENTORY_COMMANDS.RELEASE,
+        { orderId: event.orderId, reason },
+        trace,
+      );
+      await this.messenger.event(
+        ORDER_EVENTS.PAYMENT_FAILED,
+        orderEvent(failed.order, reason),
+        trace,
+      );
+      return 'payment-failed';
     });
-    if (!moved(failed)) {
-      return this.skip('payment.failed', event.orderId, failed);
-    }
-    const trace = this.trace(failed.order, meta);
-    // Compensación: se devuelven las unidades que se habían apartado.
-    await this.messenger.command(
-      INVENTORY_COMMANDS.RELEASE,
-      { orderId: event.orderId, reason },
-      trace,
-    );
-    await this.messenger.event(
-      ORDER_EVENTS.PAYMENT_FAILED,
-      orderEvent(failed.order, reason),
-      trace,
-    );
-    return 'payment-failed';
   }
 
   /** Venció el plazo para pagar: si el pedido sigue sin cobrarse, se cierra y se libera el stock. */
-  async onPaymentDeadline(
+  onPaymentDeadline(
     deadline: PaymentDeadline,
     meta: MessageMetadata,
   ): Promise<string> {
-    const reason = 'No se completó el pago a tiempo';
-    const expired = await this.orders.transition({
-      orderId: deadline.orderId,
-      from: OPEN_UNPAID,
-      to: 'EXPIRED',
-      note: reason,
-      failureReason: reason,
-      clearPaymentMethod: true,
+    return this.unitOfWork.run(async () => {
+      const reason = 'No se completó el pago a tiempo';
+      const expired = await this.orders.transition({
+        orderId: deadline.orderId,
+        from: OPEN_UNPAID,
+        to: 'EXPIRED',
+        note: reason,
+        failureReason: reason,
+        clearPaymentMethod: true,
+      });
+      if (!moved(expired)) {
+        // Lo normal: el pedido ya se confirmó o se cerró antes del plazo.
+        return expired.kind === 'ignored' ? 'already-settled' : expired.kind;
+      }
+      const trace = this.trace(expired.order, meta);
+      await this.messenger.command(
+        INVENTORY_COMMANDS.RELEASE,
+        { orderId: deadline.orderId, reason },
+        trace,
+      );
+      await this.messenger.event(
+        ORDER_EVENTS.EXPIRED,
+        orderEvent(expired.order, reason),
+        trace,
+      );
+      return 'expired';
     });
-    if (!moved(expired)) {
-      // Lo normal: el pedido ya se confirmó o se cerró antes del plazo.
-      return expired.kind === 'ignored' ? 'already-settled' : expired.kind;
-    }
-    const trace = this.trace(expired.order, meta);
-    await this.messenger.command(
-      INVENTORY_COMMANDS.RELEASE,
-      { orderId: deadline.orderId, reason },
-      trace,
-    );
-    await this.messenger.event(
-      ORDER_EVENTS.EXPIRED,
-      orderEvent(expired.order, reason),
-      trace,
-    );
-    return 'expired';
   }
 
-  async onPaymentRefunded(
+  onPaymentRefunded(
     event: PaymentRefundedPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    const noted = await this.orders.addNote(
-      event.orderId,
-      'Dinero devuelto al cliente',
-      meta.messageId,
-    );
-    return noted ? 'noted' : 'duplicate';
+    return this.unitOfWork.run(async () => {
+      const noted = await this.orders.addNote(
+        event.orderId,
+        'Dinero devuelto al cliente',
+        meta.messageId,
+      );
+      return noted ? 'noted' : 'duplicate';
+    });
   }
 
-  async onPaymentRefundFailed(
+  onPaymentRefundFailed(
     event: PaymentRefundFailedPayload,
     meta: MessageMetadata,
   ): Promise<string> {
-    this.logger.error({
-      msg: 'No se pudo devolver el dinero: requiere revisión manual',
-      orderId: event.orderId,
-      reason: event.reason,
+    return this.unitOfWork.run(async () => {
+      this.logger.error({
+        msg: 'No se pudo devolver el dinero: requiere revisión manual',
+        orderId: event.orderId,
+        reason: event.reason,
+      });
+      const noted = await this.orders.addNote(
+        event.orderId,
+        `La devolución falló (${event.reason}): requiere revisión manual`,
+        meta.messageId,
+      );
+      return noted ? 'noted' : 'duplicate';
     });
-    const noted = await this.orders.addNote(
-      event.orderId,
-      `La devolución falló (${event.reason}): requiere revisión manual`,
-      meta.messageId,
-    );
-    return noted ? 'noted' : 'duplicate';
   }
 
   /** El correlationId del pedido sigue viajando; la causa es el mensaje que se está procesando. */

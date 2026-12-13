@@ -10,6 +10,7 @@ import {
   type StockReservationFailedPayload,
   type StockReservedPayload,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   INVENTORY_PORTS,
   type InventoryEventsPublisher,
@@ -37,9 +38,22 @@ export class ReservationsService {
     @Inject(INVENTORY_PORTS.EVENTS)
     private readonly events: InventoryEventsPublisher,
     @Inject(INVENTORY_PORTS.CLOCK) private readonly now: () => Date,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
-  async reserve(
+  /**
+   * Cada comando es una unidad de trabajo: el registro en el inbox (para no
+   * aplicarlo dos veces), el cambio de stock y los eventos que lo anuncian se
+   * guardan juntos. Si algo falla, nada queda a medias y el mensaje se reintenta.
+   */
+  reserve(
+    command: ReserveStockCommand,
+    meta: MessageMetadata,
+  ): Promise<string> {
+    return this.unitOfWork.run(() => this.reserveNow(command, meta));
+  }
+
+  private async reserveNow(
     command: ReserveStockCommand,
     meta: MessageMetadata,
   ): Promise<string> {
@@ -76,38 +90,44 @@ export class ReservationsService {
     command: CommitStockCommand,
     meta: MessageMetadata,
   ): Promise<ReservationOutcome> {
-    const outcome = await this.repository.commit(
-      command.orderId,
-      this.inbox(meta),
-      meta.correlationId,
-    );
-    await this.announce(outcome, RESERVATION_EVENTS.COMMITTED, command, meta);
-    return outcome;
+    return this.unitOfWork.run(async () => {
+      const outcome = await this.repository.commit(
+        command.orderId,
+        this.inbox(meta),
+        meta.correlationId,
+      );
+      await this.announce(outcome, RESERVATION_EVENTS.COMMITTED, command, meta);
+      return outcome;
+    });
   }
 
   async release(
     command: ReleaseStockCommand,
     meta: MessageMetadata,
   ): Promise<ReservationOutcome> {
-    const outcome = await this.repository.release(
-      command.orderId,
-      this.inbox(meta),
-    );
-    await this.announce(outcome, RESERVATION_EVENTS.RELEASED, command, meta);
-    return outcome;
+    return this.unitOfWork.run(async () => {
+      const outcome = await this.repository.release(
+        command.orderId,
+        this.inbox(meta),
+      );
+      await this.announce(outcome, RESERVATION_EVENTS.RELEASED, command, meta);
+      return outcome;
+    });
   }
 
   async restock(
     command: RestockCommand,
     meta: MessageMetadata,
   ): Promise<ReservationOutcome> {
-    const outcome = await this.repository.restock(
-      command.orderId,
-      this.inbox(meta),
-      meta.correlationId,
-    );
-    await this.announce(outcome, RESERVATION_EVENTS.RESTOCKED, command, meta);
-    return outcome;
+    return this.unitOfWork.run(async () => {
+      const outcome = await this.repository.restock(
+        command.orderId,
+        this.inbox(meta),
+        meta.correlationId,
+      );
+      await this.announce(outcome, RESERVATION_EVENTS.RESTOCKED, command, meta);
+      return outcome;
+    });
   }
 
   private async announce(

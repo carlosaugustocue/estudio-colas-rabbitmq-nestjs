@@ -18,6 +18,7 @@ import {
   type StockMovement,
   type Warehouse,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   INVENTORY_PORTS,
   type InventoryEventsPublisher,
@@ -46,6 +47,7 @@ export class InventoryService {
     private readonly repository: InventoryRepository,
     @Inject(INVENTORY_PORTS.EVENTS)
     private readonly events: InventoryEventsPublisher,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   /** Llega un evento book.* de catalog: inventory actualiza su copia local del libro. */
@@ -66,14 +68,25 @@ export class InventoryService {
     if (!isStaff(req.actor)) {
       return rpcFail('FORBIDDEN', STAFF_ONLY);
     }
-    const outcome = await this.repository.recordMovement({
-      bookId: req.bookId,
-      warehouseCode: req.warehouseCode,
-      type: req.movement.type,
-      delta: signedQuantity(req.movement),
-      reason: req.movement.reason ?? null,
-      actorId: req.actor.id,
-      correlationId: correlationId ?? null,
+    // El movimiento y su alerta de stock bajo (si la hay) van juntos.
+    const outcome = await this.unitOfWork.run(async () => {
+      const result = await this.repository.recordMovement({
+        bookId: req.bookId,
+        warehouseCode: req.warehouseCode,
+        type: req.movement.type,
+        delta: signedQuantity(req.movement),
+        reason: req.movement.reason ?? null,
+        actorId: req.actor.id,
+        correlationId: correlationId ?? null,
+      });
+      if (result.kind === 'recorded') {
+        await publishLowStockAlerts(
+          this.events,
+          [{ availableBefore: result.availableBefore, stock: result.stock }],
+          { correlationId },
+        );
+      }
+      return result;
     });
 
     switch (outcome.kind) {
@@ -90,11 +103,6 @@ export class InventoryService {
           `Stock insuficiente: hay ${outcome.available} unidades disponibles en esa bodega`,
         );
       case 'recorded':
-        await publishLowStockAlerts(
-          this.events,
-          [{ availableBefore: outcome.availableBefore, stock: outcome.stock }],
-          { correlationId },
-        );
         return rpcOk({ movement: outcome.movement, stock: outcome.stock });
     }
   }

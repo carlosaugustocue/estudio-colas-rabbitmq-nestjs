@@ -8,7 +8,7 @@ import {
   createLoggerModule,
   loadPem,
 } from '@bookstore/common';
-import { MessagingModule } from '@bookstore/messaging';
+import { MessagingModule, OutboxMessagingModule } from '@bookstore/messaging';
 import { authEnvSchema } from './config/auth.env.js';
 import { AuthService } from './domain/auth.service.js';
 import { AUTH_PORTS, type Clock } from './domain/ports.js';
@@ -32,6 +32,7 @@ const systemClock: Clock = { now: () => new Date() };
     }),
     createLoggerModule('auth'),
     MessagingModule.forService({ service: 'auth' }),
+    OutboxMessagingModule.forService(),
     PostgresModule.forService({ service: 'auth', schema }),
     TerminusModule,
   ],

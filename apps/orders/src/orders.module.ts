@@ -7,7 +7,11 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
+import {
+  DeadLettersModule,
+  MessagingModule,
+  OutboxMessagingModule,
+} from '@bookstore/messaging';
 import { ordersEnvSchema } from './config/orders.env.js';
 import { CheckoutSagaService } from './domain/checkout-saga.service.js';
 import { OrdersService } from './domain/orders.service.js';
@@ -55,6 +59,7 @@ const CONSUMER_QUEUES = [
         },
       ],
     }),
+    OutboxMessagingModule.forService(),
     DeadLettersModule.forService({
       service: 'orders',
       queues: CONSUMER_QUEUES,

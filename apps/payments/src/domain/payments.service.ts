@@ -11,6 +11,7 @@ import {
   type PaymentSucceededPayload,
   type RefundPaymentCommand,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import { traceFrom, type Delivery } from '@bookstore/messaging';
 import {
   GatewayUnavailableError,
@@ -44,6 +45,7 @@ export class PaymentsService {
     private readonly providers: PaymentProviderRegistry,
     @Inject(PAYMENTS_PORTS.EVENTS)
     private readonly events: PaymentsEventsPublisher,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   checkoutConfig(): Promise<CheckoutConfig> {
@@ -190,8 +192,18 @@ export class PaymentsService {
     }
   }
 
-  /** Resultado de un cobro o una devolución, venga de un webhook, de la respuesta directa o de la conciliación. */
-  async onNotification(n: GatewayNotification): Promise<ResultOutcome['kind']> {
+  /**
+   * Resultado de un cobro o una devolución, venga de un webhook, de la
+   * respuesta directa o de la conciliación. El estado del pago y su evento se
+   * guardan juntos; la pasarela nunca se llama dentro de la transacción.
+   */
+  onNotification(n: GatewayNotification): Promise<ResultOutcome['kind']> {
+    return this.unitOfWork.run(() => this.applyNotification(n));
+  }
+
+  private async applyNotification(
+    n: GatewayNotification,
+  ): Promise<ResultOutcome['kind']> {
     const outcome =
       n.type === 'charge'
         ? await this.payments.applyChargeOutcome({
@@ -275,10 +287,12 @@ export class PaymentsService {
     code: string,
     trace: MessageTrace,
   ): Promise<void> {
-    const failed = await this.payments.markFailed(payment.id, code);
-    if (failed) {
-      await this.announce(failed, trace.causationId ?? `fail:${payment.id}`);
-    }
+    await this.unitOfWork.run(async () => {
+      const failed = await this.payments.markFailed(payment.id, code);
+      if (failed) {
+        await this.announce(failed, trace.causationId ?? `fail:${payment.id}`);
+      }
+    });
   }
 
   /** Cada pago se atiende con la pasarela con la que se creó, aunque luego cambie PAYMENT_PROVIDER. */

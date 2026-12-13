@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { randomUUID } from 'node:crypto';
 import type { BookStock, MessageMetadata } from '@bookstore/contracts';
 import {
@@ -64,7 +65,12 @@ class StubReservations implements ReservationsRepository {
 function setup() {
   const repository = new StubReservations();
   const events = new RecordingInventoryEvents();
-  const service = new ReservationsService(repository, events, () => NOW);
+  const service = new ReservationsService(
+    repository,
+    events,
+    () => NOW,
+    passthroughUnitOfWork,
+  );
   return { service, repository, events };
 }
 

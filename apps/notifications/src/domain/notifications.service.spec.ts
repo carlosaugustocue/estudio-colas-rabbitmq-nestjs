@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Actor } from '@bookstore/contracts';
 import { NotificationsService } from './notifications.service.js';
@@ -48,7 +49,7 @@ describe('NotificationsService', () => {
     repo = new InMemoryNotifications();
     push = new FakePush();
     mail = new FakeMail();
-    service = new NotificationsService(repo, push, mail);
+    service = new NotificationsService(repo, push, mail, passthroughUnitOfWork);
   });
 
   describe('entrega', () => {

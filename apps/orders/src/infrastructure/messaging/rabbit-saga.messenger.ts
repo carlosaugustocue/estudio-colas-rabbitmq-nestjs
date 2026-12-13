@@ -6,7 +6,7 @@ import {
   SAGA_EVENTS_SCHEMA_VERSION,
   type MessageTrace,
 } from '@bookstore/contracts';
-import { EventPublisher, timerQueueName } from '@bookstore/messaging';
+import { OutboxPublisher, timerQueueName } from '@bookstore/messaging';
 import type { SagaMessenger } from '../../domain/ports.js';
 
 /**
@@ -17,14 +17,20 @@ export const PAYMENT_DEADLINE_TIMERS_QUEUE = 'orders.payment-deadline-timers';
 export const PAYMENT_DEADLINES_QUEUE = 'orders.payment-deadlines';
 export const PAYMENT_DEADLINE_SCHEMA_VERSION = 1;
 
-/** Comandos por bookstore.commands (direct) y eventos por bookstore.events (topic). */
+/** Los mensajes de un mismo pedido salen en el orden en que la saga los decidió. */
+const orderKey = (payload: object): string | undefined => {
+  const { orderId } = payload as { orderId?: unknown };
+  return typeof orderId === 'string' ? orderId : undefined;
+};
+
+/** Por el outbox: comandos por bookstore.commands (direct) y eventos por bookstore.events (topic). */
 @Injectable()
 export class RabbitSagaMessenger implements SagaMessenger {
   private readonly paymentTimeoutMs: number;
   private readonly deadlineTimersQueue: string;
 
   constructor(
-    private readonly publisher: EventPublisher,
+    private readonly publisher: OutboxPublisher,
     config: ConfigService,
   ) {
     this.paymentTimeoutMs =
@@ -45,6 +51,7 @@ export class RabbitSagaMessenger implements SagaMessenger {
       { orderId },
       this.paymentTimeoutMs,
       { schemaVersion: PAYMENT_DEADLINE_SCHEMA_VERSION, ...trace },
+      { key: orderId },
     );
   }
 
@@ -53,10 +60,13 @@ export class RabbitSagaMessenger implements SagaMessenger {
     payload: object,
     trace: MessageTrace,
   ): Promise<void> {
-    await this.publisher.publish(EXCHANGES.COMMANDS, routingKey, payload, {
-      schemaVersion: SAGA_COMMANDS_SCHEMA_VERSION,
-      ...trace,
-    });
+    await this.publisher.publish(
+      EXCHANGES.COMMANDS,
+      routingKey,
+      payload,
+      { schemaVersion: SAGA_COMMANDS_SCHEMA_VERSION, ...trace },
+      { key: orderKey(payload) },
+    );
   }
 
   async event(
@@ -64,9 +74,12 @@ export class RabbitSagaMessenger implements SagaMessenger {
     payload: object,
     trace: MessageTrace,
   ): Promise<void> {
-    await this.publisher.publish(EXCHANGES.EVENTS, routingKey, payload, {
-      schemaVersion: SAGA_EVENTS_SCHEMA_VERSION,
-      ...trace,
-    });
+    await this.publisher.publish(
+      EXCHANGES.EVENTS,
+      routingKey,
+      payload,
+      { schemaVersion: SAGA_EVENTS_SCHEMA_VERSION, ...trace },
+      { key: orderKey(payload) },
+    );
   }
 }

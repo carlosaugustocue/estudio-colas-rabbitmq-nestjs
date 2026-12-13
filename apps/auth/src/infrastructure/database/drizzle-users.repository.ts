@@ -1,6 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { count, eq } from 'drizzle-orm';
-import { isUniqueViolation } from '@bookstore/common';
+import { isUniqueViolation, TransactionContext } from '@bookstore/common';
 import type { Role } from '@bookstore/contracts';
 import {
   EmailTakenError,
@@ -8,12 +8,17 @@ import {
   type UserRecord,
   type UsersRepository,
 } from '../../domain/ports.js';
-import { AUTH_DB, type AuthDatabase } from './auth-database.js';
+import { type AuthDatabase } from './auth-database.js';
 import { users } from './schema.js';
 
 @Injectable()
 export class DrizzleUsersRepository implements UsersRepository {
-  constructor(@Inject(AUTH_DB) private readonly db: AuthDatabase) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): AuthDatabase {
+    return this.transactions.db as unknown as AuthDatabase;
+  }
 
   async findByEmail(email: string): Promise<UserRecord | null> {
     return (

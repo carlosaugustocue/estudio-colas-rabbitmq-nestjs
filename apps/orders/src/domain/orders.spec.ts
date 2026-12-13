@@ -1,3 +1,4 @@
+import { passthroughUnitOfWork } from '@bookstore/common';
 import { randomUUID } from 'node:crypto';
 import type { Actor, MessageMetadata, Order } from '@bookstore/contracts';
 import { CheckoutSagaService } from './checkout-saga.service.js';
@@ -32,8 +33,13 @@ async function setup() {
   const repo = new InMemoryOrders();
   const messenger = new RecordingMessenger();
   const promotions = new FakePromotions();
-  const orders = new OrdersService(repo, messenger, promotions);
-  const saga = new CheckoutSagaService(repo, messenger);
+  const orders = new OrdersService(
+    repo,
+    messenger,
+    promotions,
+    passthroughUnitOfWork,
+  );
+  const saga = new CheckoutSagaService(repo, messenger, passthroughUnitOfWork);
   const bookId = randomUUID();
   await repo.applyBookSnapshot({
     bookId,

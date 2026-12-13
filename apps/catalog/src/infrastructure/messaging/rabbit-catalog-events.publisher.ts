@@ -6,7 +6,7 @@ import {
   type BookPriceChangedPayload,
   type BookSnapshotEvent,
 } from '@bookstore/contracts';
-import { EventPublisher } from '@bookstore/messaging';
+import { OutboxPublisher } from '@bookstore/messaging';
 import type {
   BookRecord,
   BookSnapshotEventName,
@@ -14,13 +14,13 @@ import type {
 } from '../../domain/ports.js';
 
 /**
- * Publica los eventos de catalog en bookstore.events. Se publica después de
- * guardar en la BD: si RabbitMQ falla justo entre medio, el evento se pierde
- * (el patrón Outbox de la fase 7 cierra ese hueco).
+ * Eventos de catalog hacia bookstore.events, por el outbox: se escriben en la
+ * misma transacción que el cambio del libro y el relay los entrega a RabbitMQ.
+ * La clave de orden es el libro: sus eventos salen en el orden en que ocurrieron.
  */
 @Injectable()
 export class RabbitCatalogEventsPublisher implements CatalogEventsPublisher {
-  constructor(private readonly publisher: EventPublisher) {}
+  constructor(private readonly publisher: OutboxPublisher) {}
 
   async bookChanged(
     event: BookSnapshotEventName,
@@ -38,10 +38,13 @@ export class RabbitCatalogEventsPublisher implements CatalogEventsPublisher {
       version: book.version,
       changedFields,
     };
-    await this.publisher.publish(EXCHANGES.EVENTS, event, payload, {
-      schemaVersion: BOOK_EVENTS_SCHEMA_VERSION,
-      correlationId,
-    });
+    await this.publisher.publish(
+      EXCHANGES.EVENTS,
+      event,
+      payload,
+      { schemaVersion: BOOK_EVENTS_SCHEMA_VERSION, correlationId },
+      { key: book.id },
+    );
   }
 
   async priceChanged(
@@ -60,6 +63,7 @@ export class RabbitCatalogEventsPublisher implements CatalogEventsPublisher {
       BOOK_EVENTS.PRICE_CHANGED,
       payload,
       { schemaVersion: BOOK_EVENTS_SCHEMA_VERSION, correlationId },
+      { key: book.id },
     );
   }
 }

@@ -11,9 +11,11 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import type { ServiceName } from '@bookstore/contracts';
+import { DATABASE } from './database.token.js';
+import { TransactionContext, UNIT_OF_WORK } from './transaction-context.js';
 
-/** Token de la instancia Drizzle del servicio. Tipar con `NodePgDatabase<typeof schema>`. */
-export const DATABASE = Symbol('DATABASE');
+export { DATABASE };
+
 const POOL = Symbol('PG_POOL');
 
 const POOL_SIZE = 10;
@@ -67,8 +69,12 @@ export class PostgresModule implements OnApplicationShutdown {
             return db;
           },
         },
+        // La transacción "ambiental": los repositorios la leen y el dominio
+        // la usa como unidad de trabajo (puerto UNIT_OF_WORK).
+        TransactionContext,
+        { provide: UNIT_OF_WORK, useExisting: TransactionContext },
       ],
-      exports: [DATABASE],
+      exports: [DATABASE, TransactionContext, UNIT_OF_WORK],
     };
   }
 

@@ -1,7 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, lt } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { DATABASE } from '@bookstore/common';
+import { TransactionContext } from '@bookstore/common';
 import {
   GATEWAY_UNAVAILABLE,
   type ChargeOutcome,
@@ -40,9 +40,12 @@ const toRecord = (row: PaymentRow): PaymentRecord => ({
 
 @Injectable()
 export class DrizzlePaymentsRepository implements PaymentsRepository {
-  constructor(
-    @Inject(DATABASE) private readonly db: NodePgDatabase<typeof schema>,
-  ) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): NodePgDatabase<typeof schema> {
+    return this.transactions.db as unknown as NodePgDatabase<typeof schema>;
+  }
 
   async findOrCreate(payment: NewPayment): Promise<PaymentRecord> {
     // El índice único por pedido resuelve también las carreras entre dos entregas del mismo comando.

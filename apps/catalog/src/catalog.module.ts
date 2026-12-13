@@ -7,7 +7,7 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { MessagingModule } from '@bookstore/messaging';
+import { MessagingModule, OutboxMessagingModule } from '@bookstore/messaging';
 import { catalogEnvSchema } from './config/catalog.env.js';
 import { CatalogService } from './domain/catalog.service.js';
 import { CATALOG_PORTS } from './domain/ports.js';
@@ -25,6 +25,7 @@ import { RabbitCatalogEventsPublisher } from './infrastructure/messaging/rabbit-
     }),
     createLoggerModule('catalog'),
     MessagingModule.forService({ service: 'catalog' }),
+    OutboxMessagingModule.forService(),
     PostgresModule.forService({ service: 'catalog', schema }),
     TerminusModule,
   ],

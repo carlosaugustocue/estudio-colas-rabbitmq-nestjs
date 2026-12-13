@@ -7,3 +7,7 @@ export * from './rpc.js';
 export * from './consumer.js';
 export * from './retry-policy.js';
 export * from './dead-letters.module.js';
+export * from './outbox/outbox-message.js';
+export * from './outbox/outbox-publisher.service.js';
+export * from './outbox/rabbit-outbox.transport.js';
+export * from './outbox/outbox-messaging.module.js';

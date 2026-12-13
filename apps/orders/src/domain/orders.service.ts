@@ -18,6 +18,7 @@ import {
   type Quote,
   type GetOrderRequest,
   type ListOrdersRequest,
+  type MessageTrace,
   type Order,
   type OrderEventPayload,
   type OrderSummary,
@@ -28,6 +29,7 @@ import {
   type RpcResult,
   type SetCartItemRequest,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   OPEN_UNPAID,
   ORDERS_PORTS,
@@ -89,6 +91,7 @@ export class OrdersService {
     @Inject(ORDERS_PORTS.MESSENGER) private readonly messenger: SagaMessenger,
     @Inject(ORDERS_PORTS.PROMOTIONS)
     private readonly promotions: PromotionsPricing,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   async getCart(req: GetCartRequest): Promise<RpcResult<Cart>> {
@@ -172,24 +175,32 @@ export class OrdersService {
       return rpcFail('CONFLICT', pricing.message);
     }
 
-    const outcome = await this.orders.createOrderFromCart({
-      id: orderId,
-      customerId: req.actor.id,
-      customerEmail: req.customerEmail,
-      paymentMethod: req.payment,
-      correlationId: correlationId ?? null,
-      pricing: pricing.quote,
-      couponCode: req.couponCode,
-      quotedLines: items,
+    // Una sola unidad de trabajo: el pedido y los mensajes que arrancan la
+    // saga (o, si no se creó, la devolución de los cupones) se guardan juntos.
+    const trace = { correlationId };
+    const outcome = await this.unitOfWork.run(async () => {
+      const result = await this.orders.createOrderFromCart({
+        id: orderId,
+        customerId: req.actor.id,
+        customerEmail: req.customerEmail,
+        paymentMethod: req.payment,
+        correlationId: correlationId ?? null,
+        pricing: pricing.quote,
+        couponCode: req.couponCode,
+        quotedLines: items,
+      });
+      if (result.kind === 'created') {
+        await this.startSaga(result.order, req.customerEmail, trace);
+      } else {
+        await this.releasePromotions(
+          orderId,
+          pricing.quote,
+          result.kind,
+          correlationId,
+        );
+      }
+      return result;
     });
-    if (outcome.kind !== 'created') {
-      await this.releasePromotions(
-        orderId,
-        pricing.quote,
-        outcome.kind,
-        correlationId,
-      );
-    }
     if (outcome.kind === 'empty-cart') {
       return rpcFail('CONFLICT', 'El carrito está vacío');
     }
@@ -205,9 +216,15 @@ export class OrdersService {
         'Tu carrito cambió mientras comprabas; revisa el total e intenta de nuevo',
       );
     }
+    return rpcOk(outcome.order);
+  }
 
-    const { order } = outcome;
-    const trace = { correlationId };
+  /** Reserva de stock, plazo de pago y anuncio del pedido. */
+  private async startSaga(
+    order: Order,
+    customerEmail: string,
+    trace: MessageTrace,
+  ): Promise<void> {
     const reserve: ReserveStockCommand = {
       orderId: order.id,
       items: order.items.map((i) => ({
@@ -220,10 +237,9 @@ export class OrdersService {
     await this.messenger.schedulePaymentDeadline(order.id, trace);
     await this.messenger.event(
       ORDER_EVENTS.PLACED,
-      orderEvent({ ...order, customerEmail: req.customerEmail }, null),
+      orderEvent({ ...order, customerEmail }, null),
       trace,
     );
-    return rpcOk(order);
   }
 
   /** El pedido no se creó: los usos de cupón apartados se devuelven. */
@@ -289,13 +305,40 @@ export class OrdersService {
       req.actor.role === 'ADMIN' && existing.customerId !== req.actor.id
         ? 'Cancelado por un administrador'
         : 'Cancelado por el cliente';
-    const cancelled = await this.orders.transition({
-      orderId: req.orderId,
-      from: wasPaid ? ['CONFIRMED'] : OPEN_UNPAID,
-      to: 'CANCELLED',
-      note: reason,
-      failureReason: reason,
-      clearPaymentMethod: true,
+    // El cambio de estado y sus compensaciones (devolución, stock) van juntos.
+    const cancelled = await this.unitOfWork.run(async () => {
+      const result = await this.orders.transition({
+        orderId: req.orderId,
+        from: wasPaid ? ['CONFIRMED'] : OPEN_UNPAID,
+        to: 'CANCELLED',
+        note: reason,
+        failureReason: reason,
+        clearPaymentMethod: true,
+      });
+      if (result.kind === 'applied' || result.kind === 'already') {
+        const trace = { correlationId };
+        if (wasPaid) {
+          const refund: RefundPaymentCommand = { orderId: req.orderId, reason };
+          await this.messenger.command(PAYMENT_COMMANDS.REFUND, refund, trace);
+          await this.messenger.command(
+            INVENTORY_COMMANDS.RESTOCK,
+            { orderId: req.orderId, reason },
+            trace,
+          );
+        } else {
+          await this.messenger.command(
+            INVENTORY_COMMANDS.RELEASE,
+            { orderId: req.orderId, reason },
+            trace,
+          );
+        }
+        await this.messenger.event(
+          ORDER_EVENTS.CANCELLED,
+          orderEvent(result.order, reason),
+          trace,
+        );
+      }
+      return result;
     });
     if (cancelled.kind === 'not-found') {
       return rpcFail('NOT_FOUND', 'Pedido no encontrado');
@@ -307,27 +350,6 @@ export class OrdersService {
       );
     }
 
-    const trace = { correlationId };
-    if (wasPaid) {
-      const refund: RefundPaymentCommand = { orderId: req.orderId, reason };
-      await this.messenger.command(PAYMENT_COMMANDS.REFUND, refund, trace);
-      await this.messenger.command(
-        INVENTORY_COMMANDS.RESTOCK,
-        { orderId: req.orderId, reason },
-        trace,
-      );
-    } else {
-      await this.messenger.command(
-        INVENTORY_COMMANDS.RELEASE,
-        { orderId: req.orderId, reason },
-        trace,
-      );
-    }
-    await this.messenger.event(
-      ORDER_EVENTS.CANCELLED,
-      orderEvent(cancelled.order, reason),
-      trace,
-    );
     const order = await this.orders.getOrder(req.orderId);
     return order ? rpcOk(order) : rpcFail('NOT_FOUND', 'Pedido no encontrado');
   }

@@ -1,6 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { and, asc, desc, count, eq, inArray, sql } from 'drizzle-orm';
-import { DATABASE } from '@bookstore/common';
+import { TransactionContext } from '@bookstore/common';
 import type {
   Availability,
   BookSnapshotEvent,
@@ -52,7 +52,12 @@ const toMovement = (
 
 @Injectable()
 export class DrizzleInventoryRepository implements InventoryRepository {
-  constructor(@Inject(DATABASE) private readonly db: InventoryDb) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): InventoryDb {
+    return this.transactions.db as unknown as InventoryDb;
+  }
 
   applyBookSnapshot(
     snapshot: BookSnapshotEvent,

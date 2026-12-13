@@ -10,6 +10,7 @@ import {
   type NotificationPage,
   type RpcResult,
 } from '@bookstore/contracts';
+import { UNIT_OF_WORK, type UnitOfWork } from '@bookstore/common';
 import {
   NOTIFICATIONS_PORTS,
   PermanentDeliveryError,
@@ -32,19 +33,25 @@ export class NotificationsService {
     private readonly repository: NotificationsRepository,
     @Inject(NOTIFICATIONS_PORTS.PUSH) private readonly push: PushPublisher,
     @Inject(NOTIFICATIONS_PORTS.MAIL) private readonly mail: MailSender,
+    @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
   ) {}
 
   async deliver(
     draft: NotificationDraft,
     trace: MessageTrace,
   ): Promise<string> {
-    const stored = await this.repository.record(draft);
+    // El aviso y su anuncio push se guardan juntos (outbox): si RabbitMQ está
+    // caído, el push sale cuando vuelva, en vez de perderse. El correo va
+    // fuera de la transacción: es una llamada lenta a un servidor externo.
+    const stored = await this.unitOfWork.run(async () => {
+      const saved = await this.repository.record(draft);
+      if (!saved.pushed) {
+        await this.push.publish(saved.notification, draft.recipient, trace);
+        await this.repository.markPushed(saved.notification.id);
+      }
+      return saved;
+    });
     const { id } = stored.notification;
-
-    if (!stored.pushed) {
-      await this.push.publish(stored.notification, draft.recipient, trace);
-      await this.repository.markPushed(id);
-    }
 
     if (stored.emailStatus !== 'PENDING' || !draft.email) {
       return stored.created ? 'notified' : 'duplicate';

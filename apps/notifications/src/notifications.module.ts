@@ -8,7 +8,11 @@ import {
   createEnvValidator,
   createLoggerModule,
 } from '@bookstore/common';
-import { DeadLettersModule, MessagingModule } from '@bookstore/messaging';
+import {
+  DeadLettersModule,
+  MessagingModule,
+  OutboxMessagingModule,
+} from '@bookstore/messaging';
 import {
   notificationsEnvSchema,
   type NotificationsEnv,
@@ -51,6 +55,7 @@ const CONSUMER_QUEUES = [
       service: 'notifications',
       consumerQueues: CONSUMER_QUEUES,
     }),
+    OutboxMessagingModule.forService(),
     DeadLettersModule.forService({
       service: 'notifications',
       queues: CONSUMER_QUEUES,

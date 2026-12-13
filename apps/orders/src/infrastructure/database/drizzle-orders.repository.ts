@@ -1,7 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { DATABASE } from '@bookstore/common';
+import { TransactionContext } from '@bookstore/common';
 import type {
   BookSnapshotEvent,
   CartLine,
@@ -48,7 +48,12 @@ const toSummary = (row: OrderRow): OrderSummary => ({
 
 @Injectable()
 export class DrizzleOrdersRepository implements OrdersRepository {
-  constructor(@Inject(DATABASE) private readonly db: OrdersDb) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): OrdersDb {
+    return this.transactions.db as unknown as OrdersDb;
+  }
 
   /** Upsert que solo acepta versiones más nuevas (los eventos pueden llegar desordenados). */
   async applyBookSnapshot(s: BookSnapshotEvent): Promise<SnapshotOutcome> {

@@ -1,7 +1,7 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { and, count, desc, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { DATABASE } from '@bookstore/common';
+import { TransactionContext } from '@bookstore/common';
 import type { Actor, Notification, Pagination } from '@bookstore/contracts';
 import type {
   NotificationDraft,
@@ -33,7 +33,12 @@ const visibleTo = (actor: Actor): SQL =>
 
 @Injectable()
 export class DrizzleNotificationsRepository implements NotificationsRepository {
-  constructor(@Inject(DATABASE) private readonly db: Db) {}
+  constructor(private readonly transactions: TransactionContext) {}
+
+  /** La transacción de la unidad de trabajo en curso, o la base si no hay. */
+  private get db(): Db {
+    return this.transactions.db as unknown as Db;
+  }
 
   async record(draft: NotificationDraft): Promise<StoredNotification> {
     const recipient = draft.recipient;
