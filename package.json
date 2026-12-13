@@ -1,7 +1,7 @@
 {
   "name": "bookstore",
   "version": "0.0.1",
-  "description": "Librer\u00eda online: microservicios NestJS + RabbitMQ (proyecto de estudio)",
+  "description": "Librería online: microservicios NestJS + RabbitMQ (proyecto de estudio)",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -35,7 +35,9 @@
     "start:gateway-simulator": "nest start payment-gateway-simulator --watch",
     "db:generate:orders": "drizzle-kit generate --config apps/orders/drizzle.config.ts",
     "db:generate:payments": "drizzle-kit generate --config apps/payments/drizzle.config.ts",
+    "start:notifications": "nest start notifications --watch",
     "start:promotions": "nest start promotions --watch",
+    "db:generate:notifications": "drizzle-kit generate --config apps/notifications/drizzle.config.ts",
     "db:generate:promotions": "drizzle-kit generate --config apps/promotions/drizzle.config.ts"
   },
   "dependencies": {
@@ -44,11 +46,14 @@
     "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.0.1",
     "@nestjs/locks": "^1.0.0",
+    "@nestjs/mail": "^1.0.0",
     "@nestjs/platform-express": "^12.0.1",
+    "@nestjs/platform-ws": "^12.6.3",
     "@nestjs/resilience": "^1.0.0",
     "@nestjs/schedule": "^12.0.4",
     "@nestjs/terminus": "^12.2.1",
     "@nestjs/throttler": "^6.8.0",
+    "@nestjs/websockets": "^12.6.3",
     "@node-rs/argon2": "^2.2.2",
     "amqplib": "^2.4.3",
     "drizzle-orm": "^0.45.4",
@@ -61,6 +66,7 @@
     "pino-http": "^11.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -73,6 +79,7 @@
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.0.0",
+    "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^4.1.2",
     "drizzle-kit": "^0.31.11",
     "fork-ts-checker-webpack-plugin": "^9.1.0",

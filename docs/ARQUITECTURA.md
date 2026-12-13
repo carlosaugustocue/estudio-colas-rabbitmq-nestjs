@@ -168,11 +168,12 @@ Detalles de la implementación en [§13](#13-decisiones-de-la-fase-5).
 
 ## 7. Notificaciones push
 
-- **WebSocket (Socket.IO)** en el gateway: cada usuario se une a su sala `user:{id}`.
-- notifications consume eventos y publica en `bookstore.events` → `push.user`; el gateway reenvía al socket.
-- Con varias instancias del gateway, el adapter de Redis reparte los mensajes.
-- **Email** con Mailpit (bandeja de prueba en `localhost:8025`).
-- Al admin le llegan alertas de stock bajo y de mensajes en la DLQ.
+- **notifications** escucha eventos que ya existían (`user.registered`, `order.*`, `stock.low`, `payment.refund-failed`) sin que los demás servicios cambien: coreografía.
+- Por cada evento guarda un aviso en la bandeja del destinatario (un usuario o un rol), lo anuncia con `notification.created` y, si corresponde, envía un correo (`@nestjs/mail` por SMTP; Mailpit en desarrollo).
+- **WebSocket** (`ws`, `/api/ws`) en el gateway. Cada instancia del gateway tiene su propia cola exclusiva enlazada a `notification.created` (fan-out) y entrega solo a las conexiones que tiene abiertas.
+- Al admin (y a bodega) le llegan alertas de stock bajo; al admin, las devoluciones que la pasarela no pudo hacer.
+
+Detalles en [§14](#14-decisiones-de-la-fase-6).
 
 ---
 
@@ -230,7 +231,7 @@ estudio-colas-rabbitmq-nestjs/
 | **3. Pedido feliz** | Carrito, checkout, saga, payments + simulador | `scripts/smoke-checkout.sh`: compra aprobada, pago rechazado con compensación, sin stock, webhook duplicado |
 | **4. Fallos de pago** | Pasarelas reales (Wompi, Stripe) con Strategy/Adapter, reintentos con espera, circuit breaker, conciliación, expiración, cancelación y reembolsos, DLQ administrable | `scripts/smoke-failures.sh`: cada tarjeta de fallo, plazo vencido, cancelación con devolución, DLQ |
 | **5. Promociones** | Promociones automáticas y cupones, combinación, límites de uso, RPC desde orders y coreografía con `order.*` | `scripts/smoke-promotions.sh`: descuentos acumulados, 3x2, cobro con descuento, límites, devolución de usos |
-| **6. Push y email** | WebSocket + Mailpit + alertas admin | Notificación en vivo en el navegador |
+| **6. Push y email** | Servicio notifications, WebSocket en el gateway, correo SMTP, bandeja con leídos por usuario, alertas de operación | `scripts/smoke-notifications.sh`: push en vivo, correos, alertas por rol, reintento con Mailpit caído |
 | **7. Producción** | Outbox completo, tracing, métricas, tests e2e, hardening | Traza de un pedido en Jaeger |
 
 ---
@@ -253,7 +254,7 @@ estudio-colas-rabbitmq-nestjs/
 
 - **Saga orquestada por orders**: orders guarda el estado del pedido y decide el siguiente paso según la respuesta que llega (`stock.reserved` → cobrar; `payment.failed` → liberar la reserva). Inventory y payments no se conocen entre sí: solo responden a comandos.
 - **Comandos y eventos separados**: los comandos (`inventory.reserve`, `payment.charge`…) van por `bookstore.commands` a un único destinatario; las respuestas y anuncios (`stock.reserved`, `order.confirmed`…) van por `bookstore.events` a quien quiera escucharlos.
-- **Checkout asíncrono**: `POST /orders/checkout` responde 202 con el pedido `PENDING` en milisegundos; reservar, cobrar y confirmar ocurre por colas. El cliente consulta el pedido (en la fase 6 recibirá un push).
+- **Checkout asíncrono**: `POST /orders/checkout` responde 202 con el pedido `PENDING` en milisegundos; reservar, cobrar y confirmar ocurre por colas. El cliente consulta el pedido o recibe cada cambio por push (fase 6).
 - **Reserva todo o nada**: si falta un solo libro, no se aparta ninguno. Un pedido puede tomar unidades de varias bodegas (empieza por la que tiene más). Los libros se bloquean siempre en el mismo orden (por id) para evitar deadlocks entre dos compras simultáneas.
 - **Reserva → venta**: reservar sube `reserved`; confirmar descuenta `on_hand` y `reserved` y deja un movimiento `SALE` en el kardex; liberar solo baja `reserved`.
 - **"Cambiar estado y luego publicar"**: si RabbitMQ falla justo después de cambiar el estado, el mensaje se reintenta, la transición responde "ya estaba ahí" y el comando se vuelve a enviar. Por eso todos los que reciben comandos son idempotentes (inventory por `orderId` y estado de la reserva, payments por `orderId`). En orders no hace falta inbox: el estado del pedido ya dice qué se hizo. El patrón Outbox (fase 7) cerrará el hueco que queda: un fallo entre crear el pedido y enviar `inventory.reserve` lo deja en `PENDING`.
@@ -296,7 +297,7 @@ estudio-colas-rabbitmq-nestjs/
 
 ### DLQ administrable
 
-- Cada servicio con consumidores atiende el RPC `<servicio>.dead-letters` (solo él puede leer sus colas). El gateway expone `GET /api/admin/dead-letters` (cuántos mensajes hay en cada DLQ de inventory, orders, promotions y payments) y `POST /api/admin/dead-letters/:servicio/replay` (devuelve hasta 100 mensajes a su cola original), solo para ADMIN.
+- Cada servicio con consumidores atiende el RPC `<servicio>.dead-letters` (solo él puede leer sus colas). El gateway expone `GET /api/admin/dead-letters` (cuántos mensajes hay en cada DLQ de inventory, orders, promotions, payments y notifications) y `POST /api/admin/dead-letters/:servicio/replay` (devuelve hasta 100 mensajes a su cola original), solo para ADMIN.
 
 ### Lo que aprendió la prueba real
 
@@ -343,3 +344,39 @@ estudio-colas-rabbitmq-nestjs/
 
 - Los libros creados antes de que existiera promotions no están en su copia hasta que catalog los vuelva a publicar (al editarlos). Haría falta un mecanismo para reenviar el catálogo completo.
 - Envío gratis: con los envíos (fase 8).
+
+---
+
+## 14. Decisiones de la fase 6
+
+### Una cola por instancia para el push
+
+Las colas de los servicios son **colas de trabajo**: si hay dos instancias de notifications, se reparten los mensajes. El push necesita lo contrario: cada gateway tiene sus propias conexiones, así que **todos** deben recibir cada aviso. Por eso cada gateway declara al arrancar una cola con nombre único (`gateway.push.<uuid>`), exclusiva y que se borra al desconectar, enlazada a `notification.created`. Con eso no hace falta Redis ni un adaptador de Socket.IO para escalar el WebSocket.
+
+El push es de mejor esfuerzo: sin reintentos ni DLQ, y con TTL de 60 s (un aviso que tarda más ya no es "en vivo"). Lo que no se ve en vivo queda en la bandeja.
+
+### Entregar por varios canales sin duplicar
+
+- Un aviso por evento de origen (índice único por `messageId`): si RabbitMQ entrega el evento dos veces, no hay dos avisos.
+- Cada canal queda anotado: `pushed_at` y `email_status` (`PENDING`, `SENT`, `FAILED`, `SKIPPED`). Si algo falla, el reintento de la cola solo repite lo que faltó.
+- Error de correo **transitorio** (servidor caído, timeout): se lanza el error y la cola reintenta (1 s, 5 s, 30 s, luego DLQ). `@nestjs/mail` va con `retry: false` para no bloquear al consumidor esperando.
+- Error **permanente** (por ejemplo 550, buzón inexistente): queda `FAILED` con el motivo y el mensaje se da por procesado; reintentar no lo arregla.
+- La clave de idempotencia del correo es el id del aviso: un reenvío lleva el mismo `Message-ID`, y los clientes de correo descartan el duplicado.
+
+### Leído por usuario
+
+Un aviso para un rol (stock bajo) lo ve cada admin y cada bodeguero; que uno lo lea no lo marca para los demás. Por eso "leído" vive en una tabla aparte (`notification_reads`), no en el aviso.
+
+### El email del cliente viaja en el evento
+
+`order.*` ahora incluye `customerEmail` (campo opcional, así los consumidores y eventos anteriores siguen siendo válidos). notifications no consulta a auth ni guarda una copia de los usuarios.
+
+### Lo que aprendió la prueba real
+
+Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban también a los mensajes del WebSocket y fallaban buscando cabeceras HTTP. Ahora solo actúan en HTTP; el WebSocket se autentica con su propio mensaje `auth`.
+
+### Pendiente
+
+- Los avisos no caducan: falta una limpieza periódica (por ejemplo, borrar los leídos de más de 90 días).
+- Las preferencias (qué avisos quiere recibir cada usuario por correo) no existen todavía.
+- Si notifications falla justo después de guardar el aviso y antes de anunciarlo, el push sale en el reintento, no se pierde; pero si RabbitMQ pierde el anuncio, ese aviso solo se verá en la bandeja (Outbox en la fase 7).

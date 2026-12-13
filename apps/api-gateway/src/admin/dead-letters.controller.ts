@@ -27,6 +27,7 @@ export const DLQ_SERVICES = [
   'orders',
   'promotions',
   'payments',
+  'notifications',
 ] as const satisfies readonly ServiceName[];
 
 const serviceParam = { schema: z.enum(DLQ_SERVICES) };

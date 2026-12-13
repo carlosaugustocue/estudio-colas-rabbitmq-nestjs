@@ -9,6 +9,7 @@ export * from './catalog/catalog.rpc.js';
 export * from './inventory/inventory.rpc.js';
 export * from './orders/orders.rpc.js';
 export * from './promotions/promotions.rpc.js';
+export * from './notifications/notifications.js';
 export * from './commands/saga.commands.js';
 export * from './payments/payment-gateway.js';
 export * from './payments/payments.rpc.js';

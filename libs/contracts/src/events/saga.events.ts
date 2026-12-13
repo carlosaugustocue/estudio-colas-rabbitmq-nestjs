@@ -17,7 +17,7 @@ export const PAYMENT_EVENTS = {
   REFUND_FAILED: 'payment.refund-failed',
 } as const;
 
-/** Lo que orders anuncia al resto del sistema (notifications los usará en la fase 6). */
+/** Lo que orders anuncia al resto del sistema (promotions y notifications los escuchan). */
 export const ORDER_EVENTS = {
   PLACED: 'order.placed',
   CONFIRMED: 'order.confirmed',
@@ -78,6 +78,8 @@ export const orderEventSchema = z.object({
   totalCents: z.number().int(),
   currency: z.string().length(3),
   reason: z.string().nullable(),
+  /** Para avisarle al cliente por correo (fase 6). Opcional: eventos viejos no lo traen. */
+  customerEmail: z.email().nullable().optional(),
 });
 
 export type StockReservedPayload = z.infer<typeof stockReservedSchema>;

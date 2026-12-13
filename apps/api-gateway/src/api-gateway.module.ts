@@ -15,6 +15,7 @@ import { AdminGatewayModule } from './admin/admin-gateway.module.js';
 import { OrdersGatewayModule } from './orders/orders-gateway.module.js';
 import { PaymentsGatewayModule } from './payments/payments-gateway.module.js';
 import { PromotionsGatewayModule } from './promotions/promotions-gateway.module.js';
+import { NotificationsGatewayModule } from './notifications/notifications-gateway.module.js';
 import { HealthController } from './health/health.controller.js';
 import { RedisModule } from './redis/redis.module.js';
 import { RpcModule } from './rpc/rpc.module.js';
@@ -52,6 +53,7 @@ class DiagnosticsModule {
     OrdersGatewayModule,
     PaymentsGatewayModule,
     PromotionsGatewayModule,
+    NotificationsGatewayModule,
     AdminGatewayModule,
     DiagnosticsModule.register(),
   ],

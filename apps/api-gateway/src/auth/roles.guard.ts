@@ -21,6 +21,10 @@ export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
+    // Solo HTTP: el WebSocket de push se autentica con su propio mensaje `auth`.
+    if (context.getType() !== 'http') {
+      return true;
+    }
     const required = this.reflector.getAllAndOverride<Role[] | undefined>(
       REQUIRED_ROLES,
       [context.getHandler(), context.getClass()],

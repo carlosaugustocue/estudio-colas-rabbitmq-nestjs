@@ -16,7 +16,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 3 | Pedido completo con saga y pagos | ✅ |
 | 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
 | 5 | Promociones y cupones | ✅ |
-| 6 | Push y email | — |
+| 6 | Notificaciones push y correo | ✅ |
 | 7 | Observabilidad, tests e2e, hardening | — |
 
 ## Requisitos
@@ -37,6 +37,7 @@ pnpm start:inventory
 pnpm start:orders
 pnpm start:promotions
 pnpm start:payments
+pnpm start:notifications
 pnpm start:gateway-simulator  # la pasarela de pagos "externa" (puerto 4000)
 pnpm start:gateway          # api-gateway
 ```
@@ -119,7 +120,7 @@ Mensajes de la saga: orders envía los comandos `inventory.reserve`, `payment.ch
 |---|---|---|
 | `GET /api/payments/config` | público | Pasarela activa, llave pública, URL para tokenizar y, con Wompi, los términos que el cliente debe aceptar |
 | `POST /api/orders/:id/cancel` | dueño o ADMIN | Sin pagar: libera la reserva. Pagado: devuelve el dinero y las unidades vuelven a bodega |
-| `GET /api/admin/dead-letters` | ADMIN | Mensajes en la DLQ de cada cola de inventory, orders, promotions y payments |
+| `GET /api/admin/dead-letters` | ADMIN | Mensajes en la DLQ de cada cola de inventory, orders, promotions, payments y notifications |
 | `POST /api/admin/dead-letters/:servicio/replay` | ADMIN | `{ queue, limit }`: devuelve hasta 100 mensajes de la DLQ a su cola |
 
 ### Elegir la pasarela de pagos
@@ -172,6 +173,45 @@ Una promoción (`definition`):
 Reglas: `PERCENT` (con tope opcional), `FIXED_AMOUNT` (`amountCents`) y `BUY_X_PAY_Y` (`buy`, `pay`: en cada grupo, las unidades más baratas salen gratis). Sin `code` se aplica sola; sin `scope` aplica a todo el pedido. Las no acumulables van solas; el sistema elige la combinación que más le conviene al cliente.
 
 `./scripts/smoke-promotions.sh` prueba promociones automáticas y cupones de punta a punta: acumulación, "lleva 3, paga 2", el cobro con descuento, límites por cliente y totales, y la devolución del uso cuando el pago falla o el pedido se cancela.
+
+## API (fase 6)
+
+| Método y ruta | Acceso | Qué hace |
+|---|---|---|
+| `GET /api/notifications?page=&pageSize=&unreadOnly=` | con sesión | Tu bandeja (lo tuyo y las alertas de tu rol), con `unreadCount` |
+| `POST /api/notifications/:id/read` | con sesión | Marca un aviso como leído (solo para ti) |
+| `POST /api/notifications/read-all` | con sesión | Marca todos como leídos |
+| `ws://localhost:3000/api/ws` | con token | Push en tiempo real (ver abajo) |
+
+Qué genera un aviso:
+
+| Evento | Para quién | Push | Correo |
+|---|---|---|---|
+| `user.registered` | el usuario | ✔ | bienvenida |
+| `order.placed` | el cliente | ✔ | — |
+| `order.confirmed`, `order.payment-failed`, `order.rejected`, `order.expired`, `order.cancelled` | el cliente | ✔ | ✔ |
+| `stock.low` | ADMIN y WAREHOUSE | ✔ | al buzón `NOTIFICATIONS_OPS_EMAIL` |
+| `payment.refund-failed` | ADMIN | ✔ | al buzón `NOTIFICATIONS_OPS_EMAIL` |
+
+### El WebSocket de push
+
+El navegador no puede poner cabeceras en un WebSocket y un token en la URL acabaría en los logs, así que el token va en el primer mensaje:
+
+```text
+→ { "event": "auth", "data": { "token": "<access token>" } }
+← { "event": "ready", "data": { "expiresAt": "…" } }
+← { "event": "notification", "data": { "id": "…", "type": "ORDER_CONFIRMED", "title": "…", "body": "…", "data": { "orderId": "…" } } }
+```
+
+Sin `auth` en 10 s, o con un token inválido, el servidor cierra con el código **4401**. También cierra cuando el token vence; para seguir conectado, envía `auth` otra vez con un token renovado. Máximo 5 conexiones por usuario (la más vieja se cierra con **4429**).
+
+Para verlo en vivo desde la terminal:
+
+```bash
+ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
+```
+
+`./scripts/smoke-notifications.sh` lo prueba de punta a punta: push en vivo de cada cambio del pedido, correos en Mailpit, alertas de stock solo para admin y bodega, la bandeja con leídos por usuario y el reintento de un correo con Mailpit caído.
 
 ## Comandos
 
@@ -250,3 +290,11 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Límites de uso sin carreras**: al apartar un uso se bloquean las filas de la promoción y se vuelve a contar en la misma transacción; dos compras simultáneas no pueden llevarse el último uso.
 - **Lo que se ve es lo que se cobra**: el pedido guarda el descuento calculado sobre esas mismas líneas; si el carrito cambió mientras tanto, la compra se rechaza. Si promotions no responde, no se vende (503) en lugar de cobrar otro total.
 - **Un pedido nunca queda gratis**: el descuento se recorta para que el total no baje de 1.000 COP.
+
+## Seguridad de la fase 6
+
+- **El WebSocket exige token** y lo verifica con la misma llave pública que HTTP; se cierra al vencer el token. Sin cookies, otra página no puede abrir el socket a nombre del usuario.
+- **Cada quien recibe solo lo suyo**: el gateway entrega un aviso únicamente a las conexiones de su destinatario (o de su rol); la bandeja aplica el mismo filtro en la base de datos.
+- **Correos sin inyección de HTML**: cada valor (por ejemplo, el nombre del usuario) se escapa al maquetar el correo.
+- **Límites**: mensajes del WebSocket de máximo 8 KiB y 5 conexiones por usuario.
+- **SMTP con TLS en producción** (`SMTP_STARTTLS=required`); credenciales solo por variables de entorno.

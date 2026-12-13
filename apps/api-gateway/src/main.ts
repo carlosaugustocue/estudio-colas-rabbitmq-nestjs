@@ -1,5 +1,6 @@
 import { StandardSchemaValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { WsAdapter } from '@nestjs/platform-ws';
 import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
@@ -10,6 +11,8 @@ async function bootstrap(): Promise<void> {
   const config = app.get(ConfigService);
 
   app.useLogger(app.get(Logger));
+  // WebSocket de push (/api/ws) en el mismo puerto HTTP, con la librería `ws`.
+  app.useWebSocketAdapter(new WsAdapter(app));
   app.use(helmet());
   app.enableCors({
     origin: config.get<string[]>('CORS_ORIGINS', []),

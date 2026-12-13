@@ -66,7 +66,7 @@ export const orderEvent = (
   order: Pick<
     Order,
     'id' | 'customerId' | 'status' | 'totalCents' | 'currency'
-  >,
+  > & { customerEmail?: string | null },
   reason: string | null,
 ): OrderEventPayload => ({
   orderId: order.id,
@@ -75,6 +75,7 @@ export const orderEvent = (
   totalCents: order.totalCents,
   currency: order.currency,
   reason,
+  customerEmail: order.customerEmail ?? null,
 });
 
 const canSee = (actor: Actor, order: Order): boolean =>
@@ -219,7 +220,7 @@ export class OrdersService {
     await this.messenger.schedulePaymentDeadline(order.id, trace);
     await this.messenger.event(
       ORDER_EVENTS.PLACED,
-      orderEvent(order, null),
+      orderEvent({ ...order, customerEmail: req.customerEmail }, null),
       trace,
     );
     return rpcOk(order);

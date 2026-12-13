@@ -28,14 +28,25 @@ export class JwtVerifier {
 
   /** Devuelve los claims o null si el token no es válido por cualquier motivo. */
   async verify(token: string): Promise<AccessTokenClaims | null> {
+    return (await this.verifyWithExpiry(token))?.claims ?? null;
+  }
+
+  /** Igual que verify, y cuándo vence (el WebSocket de push se cierra a esa hora). */
+  async verifyWithExpiry(
+    token: string,
+  ): Promise<{ claims: AccessTokenClaims; expiresAt: Date } | null> {
     try {
       const { payload } = await jwtVerify(token, await this.key, {
         algorithms: ['RS256'],
         issuer: JWT_ISSUER,
         audience: JWT_AUDIENCE,
+        requiredClaims: ['exp'],
       });
       const parsed = claimsSchema.safeParse(payload);
-      return parsed.success ? parsed.data : null;
+      if (!parsed.success || payload.exp === undefined) {
+        return null;
+      }
+      return { claims: parsed.data, expiresAt: new Date(payload.exp * 1000) };
     } catch {
       return null;
     }
