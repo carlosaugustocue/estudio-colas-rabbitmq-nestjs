@@ -2,3 +2,5 @@
 allowBuilds:
   # Solo lo usa drizzle-kit para generar migraciones; no necesita compilarse.
   esbuild: false
+  # Telemetría de swagger-ui: no se ejecuta.
+  "@scarf/scarf": false

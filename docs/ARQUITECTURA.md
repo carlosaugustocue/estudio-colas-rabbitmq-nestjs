@@ -504,3 +504,15 @@ cliente ──Bearer JWT──► gateway ──RPC { actor } + x-actor-token─
 - `pnpm test:e2e` (contra el Redis de desarrollo): cuenta, bloquea, dos instancias comparten la cuenta y se empieza de cero al terminar el bloqueo.
 - `./scripts/smoke-ratelimit.sh` (sistema en contenedores): gasta los 5 intentos de login, **reinicia el gateway** y comprueba que el sexto da 429.
 
+## 19. Fase 7: documentación de la API (Swagger)
+
+El gateway publica su contrato HTTP con `@nestjs/swagger`: **Swagger UI en `/api/docs`** y el documento OpenAPI en `/api/docs-json`. Es la base de la interfaz web de la fase 9 (se pueden generar clientes tipados desde el JSON).
+
+- **Sin clases DTO.** Los cuerpos, parámetros y queries salen de los mismos esquemas Zod que validan cada petición (`@Body({ schema })`): Zod 4 implementa la extensión *Standard JSON Schema* y Nest la convierte sola. La documentación no puede desalinearse de la validación porque son el mismo objeto.
+- **Autenticación.** El documento declara el esquema `bearer` (JWT) y lo exige por defecto. `@Public()` además marca la ruta con `security: [{}]` (no pide token), así que la documentación sigue a los guards sin anotaciones extra.
+- **Grupos.** Una etiqueta por controlador (`autoTagControllers`).
+- **CSP.** Swagger UI se sirve sin scripts en línea, desde el mismo origen, así que la política estricta de Helmet no se relaja.
+- **Interruptor.** `API_DOCS_ENABLED` (por defecto `true`). La documentación también está en Railway: la API ya es pública y el contrato no contiene secretos. La ruta de diagnóstico no aparece en producción porque ahí no existe.
+
+Lo que no documenta todavía: las formas de las respuestas (los handlers devuelven lo que responde cada servicio por RPC, sin esquema de salida en el gateway) y los mensajes del WebSocket `/api/ws`.
+

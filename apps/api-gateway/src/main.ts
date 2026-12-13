@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import { ApiGatewayModule } from './api-gateway.module.js';
+import { setupApiDocs } from './openapi.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(
@@ -28,6 +29,9 @@ async function bootstrap(): Promise<void> {
   app.setGlobalPrefix('api');
   app.useGlobalPipes(new StandardSchemaValidationPipe());
   app.enableShutdownHooks();
+  if (config.getOrThrow<boolean>('API_DOCS_ENABLED')) {
+    setupApiDocs(app);
+  }
 
   await app.listen(config.getOrThrow<number>('GATEWAY_PORT'));
 }

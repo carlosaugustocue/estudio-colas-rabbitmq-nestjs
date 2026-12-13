@@ -1,16 +1,21 @@
 import {
+  applyDecorators,
   createParamDecorator,
   SetMetadata,
   type ExecutionContext,
 } from '@nestjs/common';
+import { ApiSecurity } from '@nestjs/swagger';
 import type { AccessTokenClaims, Role } from '@bookstore/contracts';
 
 export const IS_PUBLIC = 'auth:isPublic';
 export const REQUIRED_ROLES = 'auth:roles';
 
-/** Todas las rutas exigen token salvo las marcadas como públicas. */
+/**
+ * Todas las rutas exigen token salvo las marcadas como públicas. En la
+ * documentación, `security: [{}]` dice que la ruta no pide token.
+ */
 export const Public = (): MethodDecorator & ClassDecorator =>
-  SetMetadata(IS_PUBLIC, true);
+  applyDecorators(SetMetadata(IS_PUBLIC, true), ApiSecurity({}));
 
 export const Roles = (...roles: Role[]): MethodDecorator & ClassDecorator =>
   SetMetadata(REQUIRED_ROLES, roles);

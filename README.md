@@ -17,7 +17,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
-| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger, observabilidad, e2e | en curso |
+| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad, e2e | en curso |
 
 ## Requisitos
 
@@ -105,6 +105,8 @@ Necesita en el repositorio (Settings → Secrets and variables → Actions):
 |---|---|
 | Panel de RabbitMQ (usuario/clave `RABBITMQ_ADMIN_*` de `.env`) | http://localhost:15672 |
 | Estado del gateway, RabbitMQ y Redis | http://localhost:3000/api/health |
+| **Documentación de la API (Swagger UI)**: todas las rutas, con *Try it out* y *Authorize* | http://localhost:3000/api/docs (en Railway: `<gateway>/api/docs`) |
+| Documento OpenAPI (para generar clientes) | http://localhost:3000/api/docs-json |
 | Bandeja de correos de prueba | http://localhost:8025 |
 | Postgres (una base por servicio) | `localhost:5440` |
 | Mensajes pendientes del outbox de un servicio | `select count(*) from nest_outbox.messages` en su base |
