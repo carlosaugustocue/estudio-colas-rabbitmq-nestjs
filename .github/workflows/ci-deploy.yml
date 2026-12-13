@@ -1,0 +1,144 @@
+# Integración continua y despliegue en Railway.
+#
+#   - Cada push y pull request: tipos, lint y tests unitarios.
+#   - Push a main con los checks en verde: despliega en Railway lo que cambió
+#     (código → los 9 servicios Node; infra/postgres o infra/rabbitmq → solo esa
+#     pieza) y comprueba que el gateway responda.
+#
+# Secretos y variables del repositorio (Settings → Secrets and variables → Actions):
+#   secrets.RAILWAY_TOKEN      token de proyecto de Railway (solo el entorno production)
+#   vars.RAILWAY_GATEWAY_URL   URL pública del gateway, para la comprobación final
+name: CI y despliegue
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Tipos, lint y tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6 # versión: packageManager de package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+
+  changes:
+    name: Qué cambió
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.filter.outputs.apps }}
+      postgres: ${{ steps.filter.outputs.postgres }}
+      rabbitmq: ${{ steps.filter.outputs.rabbitmq }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            apps:
+              - apps/**
+              - libs/**
+              - Dockerfile
+              - package.json
+              - pnpm-lock.yaml
+              - pnpm-workspace.yaml
+            postgres:
+              - infra/postgres/**
+            rabbitmq:
+              - infra/rabbitmq/**
+
+  deploy-infra:
+    name: Desplegar ${{ matrix.service }}
+    needs: [checks, changes]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (needs.changes.outputs.postgres == 'true' || needs.changes.outputs.rabbitmq == 'true' ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    concurrency: deploy-production-${{ matrix.service }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [postgres, rabbitmq]
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - name: Falta el token de Railway
+        if: env.RAILWAY_TOKEN == ''
+        run: echo "::error::Configura el secreto RAILWAY_TOKEN (token de proyecto de Railway)" && exit 1
+      - uses: actions/checkout@v7
+      - name: Solo si cambió esta pieza
+        id: gate
+        run: |
+          changed='${{ matrix.service == 'postgres' && needs.changes.outputs.postgres || needs.changes.outputs.rabbitmq }}'
+          if [[ "$changed" == true || "${{ github.event_name }}" == workflow_dispatch ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        run: npm install -g @railway/cli@5.81.1
+      - if: steps.gate.outputs.run == 'true'
+        # --ci: muestra el log del build y falla si el despliegue falla.
+        run: railway up "infra/${{ matrix.service }}" --path-as-root --service "${{ matrix.service }}" --ci
+
+  deploy-apps:
+    name: Desplegar ${{ matrix.service }}
+    needs: [checks, changes, deploy-infra]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      needs.checks.result == 'success' &&
+      (needs.deploy-infra.result == 'success' || needs.deploy-infra.result == 'skipped') &&
+      (needs.changes.outputs.apps == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    concurrency: deploy-production-${{ matrix.service }}
+    strategy:
+      fail-fast: false
+      # Unos pocos a la vez: cada uno construye su imagen en Railway.
+      max-parallel: 3
+      matrix:
+        service: [auth, catalog, inventory, promotions, orders, payments, notifications, simulator, api-gateway]
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - name: Falta el token de Railway
+        if: env.RAILWAY_TOKEN == ''
+        run: echo "::error::Configura el secreto RAILWAY_TOKEN (token de proyecto de Railway)" && exit 1
+      - uses: actions/checkout@v7
+      - run: npm install -g @railway/cli@5.81.1
+      - run: railway up --service "${{ matrix.service }}" --ci
+
+  verify:
+    name: Gateway sano
+    needs: [deploy-apps]
+    if: needs.deploy-apps.result == 'success' && vars.RAILWAY_GATEWAY_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: GET /api/health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS "${{ vars.RAILWAY_GATEWAY_URL }}/api/health"; then exit 0; fi
+            sleep 10
+          done
+          echo "El gateway no respondió sano tras el despliegue" >&2
+          exit 1

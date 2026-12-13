@@ -80,6 +80,25 @@ railway login
 - **Llaves JWT:** en Railway van en variables (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`); en
   local siguen siendo archivos (`JWT_*_KEY_PATH`).
 
+### Despliegue continuo (GitHub Actions)
+
+`.github/workflows/ci-deploy.yml`:
+
+- **Cada push y pull request:** tipos, lint y tests unitarios.
+- **Push a `main` con todo en verde:** despliega en Railway lo que cambió. Código
+  (`apps/`, `libs/`, `Dockerfile`, dependencias) → los 9 servicios Node, de tres en
+  tres; `infra/postgres` o `infra/rabbitmq` → solo esa pieza. Los cambios que solo
+  tocan documentación no despliegan.
+- **Al final:** comprueba que `GET /api/health` del gateway responda.
+- Se puede lanzar a mano desde la pestaña Actions (*Run workflow*): despliega todo.
+
+Necesita en el repositorio (Settings → Secrets and variables → Actions):
+
+| Nombre | Tipo | Valor |
+|---|---|---|
+| `RAILWAY_TOKEN` | secreto | token de proyecto de Railway (proyecto `libreria`, entorno `production`) |
+| `RAILWAY_GATEWAY_URL` | variable | URL pública del gateway |
+
 ## Qué puedes ver
 
 | Qué | Dónde |
