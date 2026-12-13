@@ -42,6 +42,44 @@ pnpm start:gateway-simulator  # la pasarela de pagos "externa" (puerto 4000)
 pnpm start:gateway          # api-gateway
 ```
 
+### Todo en contenedores
+
+```bash
+docker compose --profile apps up -d --build   # infraestructura + los 9 servicios
+docker compose --profile apps down            # apagar (los datos quedan en los volúmenes)
+```
+
+Una sola imagen (`Dockerfile` de la raíz) sirve para los 9 servicios: la variable
+`APP` decide cuál arranca. Corre con `NODE_ENV=production` y usa los mismos puertos
+de `.env`, así que los scripts `smoke-*.sh` prueban los contenedores sin cambios.
+RabbitMQ y Postgres usan imágenes propias (`infra/rabbitmq`, `infra/postgres`) que se
+configuran solas al arrancar (exchanges, usuarios, una base por servicio).
+
+## Despliegue en Railway
+
+```bash
+railway login
+./scripts/railway/deploy.sh setup    # proyecto, servicios, volúmenes y variables
+./scripts/railway/deploy.sh deploy   # sube el código; Railway construye cada servicio
+./scripts/railway/deploy.sh domains  # dominios públicos
+./scripts/railway/verify.sh <url-gateway> <url-simulador> <url-mailpit>  # compra de punta a punta
+```
+
+- **Topología:** 9 servicios Node, RabbitMQ y Postgres (imágenes propias con volumen),
+  Redis administrado por Railway y Mailpit como buzón de demostración.
+- **Público:** solo el gateway, el simulador de pagos (ahí se tokenizan las tarjetas
+  de prueba) y el buzón de Mailpit (con usuario y contraseña). El resto solo es
+  alcanzable por la red privada de Railway.
+- **Secretos:** el script los genera una vez en `.env.railway` y `secrets/railway-jwt/`
+  (fuera de git). Cada secreto vive en un solo servicio de Railway y los demás lo leen
+  con variables de referencia (`${{postgres.AUTH_DB_PASSWORD}}`). Ahí está también la
+  contraseña del administrador inicial.
+- **Pagos:** usa el simulador con `PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION=true`, solo
+  para demostración. Con llaves de Wompi o Stripe se cambia `PAYMENT_PROVIDER` en el
+  servicio `payments` y se quita esa variable.
+- **Llaves JWT:** en Railway van en variables (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`); en
+  local siguen siendo archivos (`JWT_*_KEY_PATH`).
+
 ## Qué puedes ver
 
 | Qué | Dónde |

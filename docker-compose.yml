@@ -1,37 +1,51 @@
-# Infraestructura local de la librería.
-# Uso:  ./scripts/generate-env.sh   (solo la primera vez)
-#       docker compose up -d
+# Librería completa en Docker.
+# Uso:  ./scripts/generate-env.sh && pnpm jwt:keys   (solo la primera vez)
+#       docker compose up -d                     → solo infraestructura (desarrollo con pnpm start:*)
+#       docker compose --profile apps up -d      → todo el sistema en contenedores
 name: bookstore
+
+x-app: &app
+  build: .
+  image: bookstore-app:local
+  profiles: ["apps"]
+  env_file: .env
+  volumes:
+    # Llaves JWT de desarrollo (JWT_*_KEY_PATH en .env). En Railway van en variables.
+    - ./secrets/jwt:/app/secrets/jwt:ro
+  restart: unless-stopped
+  depends_on: &app-deps
+    rabbitmq: { condition: service_healthy }
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    mailpit: { condition: service_started }
+
+# Sobre .env: dentro de la red de Docker cada pieza se llama por su nombre y
+# usa su puerto interno.
+x-app-env: &app-env
+  NODE_ENV: production
+  HTTP_HOST: "::"
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  SMTP_HOST: mailpit
+  SMTP_PORT: "1025"
+  PAYMENT_GATEWAY_URL: http://payment-gateway-simulator:${SIMULATOR_PORT}
+  PAYMENTS_WEBHOOK_URL: http://payments:${PAYMENTS_PORT}/webhooks/simulator
+  # Demostración: simulador de pagos con NODE_ENV=production (nunca con clientes reales).
+  PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION: "true"
 
 services:
   rabbitmq:
-    image: rabbitmq:4.1-management-alpine
+    # Imagen propia: se configura sola al arrancar (infra/rabbitmq/init.sh).
+    build: ./infra/rabbitmq
+    image: bookstore-rabbitmq:local
     hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_ADMIN_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_ADMIN_PASSWORD}
-    ports:
-      - "127.0.0.1:${RABBITMQ_PORT}:5672"
-      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT}:15672"
-    volumes:
-      - rabbitmq-data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 20s
-    restart: unless-stopped
-
-  # Contenedor de un solo uso: crea vhost, exchanges y usuarios, y termina.
-  rabbitmq-init:
-    image: curlimages/curl:8.17.0
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    environment:
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_MANAGEMENT_PORT: 15672
       RABBITMQ_VHOST: ${RABBITMQ_VHOST}
       RABBITMQ_ADMIN_USER: ${RABBITMQ_ADMIN_USER}
       RABBITMQ_ADMIN_PASSWORD: ${RABBITMQ_ADMIN_PASSWORD}
@@ -43,13 +57,24 @@ services:
       RABBITMQ_PROMOTIONS_PASSWORD: ${RABBITMQ_PROMOTIONS_PASSWORD}
       RABBITMQ_PAYMENTS_PASSWORD: ${RABBITMQ_PAYMENTS_PASSWORD}
       RABBITMQ_NOTIFICATIONS_PASSWORD: ${RABBITMQ_NOTIFICATIONS_PASSWORD}
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT}:15672"
     volumes:
-      - ./infra/rabbitmq/init.sh:/init.sh:ro
-    entrypoint: ["sh", "/init.sh"]
-    restart: "no"
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # Sano = acepta conexiones y ya terminó de crear exchanges y usuarios.
+      test: ["CMD-SHELL", "test -f /tmp/bookstore-ready && rabbitmq-diagnostics -q check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
 
   postgres:
-    image: postgres:17-alpine
+    # Imagen propia con infra/postgres/init-databases.sh (una base por servicio).
+    build: ./infra/postgres
+    image: bookstore-postgres:local
     environment:
       POSTGRES_USER: ${POSTGRES_ADMIN_USER}
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD}
@@ -64,7 +89,6 @@ services:
       - "127.0.0.1:${POSTGRES_PORT}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./infra/postgres/init-databases.sh:/docker-entrypoint-initdb.d/10-init-databases.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER}"]
       interval: 5s
@@ -94,6 +118,57 @@ services:
       - "127.0.0.1:${SMTP_PORT}:1025"
       - "127.0.0.1:${MAILPIT_UI_PORT}:8025"
     restart: unless-stopped
+
+  # ── Servicios de la librería (perfil "apps") ───────────────
+  # La misma imagen (Dockerfile de la raíz) para los 9; APP elige cuál arranca.
+  api-gateway:
+    <<: *app
+    environment:
+      <<: *app-env
+      APP: api-gateway
+      # La IP del cliente es la del socket: no hay proxy delante en local.
+      TRUST_PROXY_HOPS: "0"
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT}:${GATEWAY_PORT}"
+    depends_on: *app-deps
+
+  auth:
+    <<: *app
+    environment: { <<: *app-env, APP: auth }
+
+  catalog:
+    <<: *app
+    environment: { <<: *app-env, APP: catalog }
+
+  inventory:
+    <<: *app
+    environment: { <<: *app-env, APP: inventory }
+
+  orders:
+    <<: *app
+    environment: { <<: *app-env, APP: orders }
+
+  promotions:
+    <<: *app
+    environment: { <<: *app-env, APP: promotions }
+
+  payments:
+    <<: *app
+    environment: { <<: *app-env, APP: payments }
+    ports:
+      # Publicado para que los scripts de prueba envíen webhooks falsos.
+      - "127.0.0.1:${PAYMENTS_PORT}:${PAYMENTS_PORT}"
+
+  notifications:
+    <<: *app
+    environment: { <<: *app-env, APP: notifications }
+
+  payment-gateway-simulator:
+    <<: *app
+    environment: { <<: *app-env, APP: payment-gateway-simulator }
+    ports:
+      # Los clientes tokenizan la tarjeta directamente en la "pasarela".
+      - "127.0.0.1:${SIMULATOR_PORT}:${SIMULATOR_PORT}"
 
 volumes:
   rabbitmq-data:

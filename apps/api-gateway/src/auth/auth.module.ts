@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { Module } from '@nestjs/common';
+import { loadPem } from '@bookstore/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -23,10 +23,7 @@ import { UsersController } from './users.controller.js';
       inject: [ConfigService],
       useFactory: (config: ConfigService) =>
         new JwtVerifier(
-          readFileSync(
-            config.getOrThrow<string>('JWT_PUBLIC_KEY_PATH'),
-            'utf8',
-          ),
+          loadPem((key) => config.get<string>(key), 'JWT_PUBLIC_KEY'),
         ),
     },
     // Orden: primero el límite de peticiones, luego quién eres, luego qué puedes hacer.

@@ -1,0 +1,16 @@
+# Nada de secretos ni artefactos locales dentro de la imagen.
+.env
+.env.*
+!.env.example
+secrets/
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.git/
+.claude/
+.agents/
+.vscode/
+.idea/
+docs/

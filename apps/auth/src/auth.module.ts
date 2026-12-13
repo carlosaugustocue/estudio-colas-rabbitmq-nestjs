@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TerminusModule } from '@nestjs/terminus';
@@ -7,6 +6,7 @@ import {
   ServiceHealthController,
   createEnvValidator,
   createLoggerModule,
+  loadPem,
 } from '@bookstore/common';
 import { MessagingModule } from '@bookstore/messaging';
 import { authEnvSchema } from './config/auth.env.js';
@@ -53,9 +53,9 @@ const systemClock: Clock = { now: () => new Date() };
       inject: [ConfigService],
       useFactory: (config: ConfigService) =>
         new JoseTokenIssuer({
-          privateKeyPem: readFileSync(
-            config.getOrThrow<string>('JWT_PRIVATE_KEY_PATH'),
-            'utf8',
+          privateKeyPem: loadPem(
+            (key) => config.get<string>(key),
+            'JWT_PRIVATE_KEY',
           ),
           keyId: config.getOrThrow<string>('JWT_KEY_ID'),
           ttlSeconds: config.getOrThrow<number>('JWT_ACCESS_TTL_SECONDS'),

@@ -380,3 +380,30 @@ Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban
 - Los avisos no caducan: falta una limpieza periódica (por ejemplo, borrar los leídos de más de 90 días).
 - Las preferencias (qué avisos quiere recibir cada usuario por correo) no existen todavía.
 - Si notifications falla justo después de guardar el aviso y antes de anunciarlo, el push sale en el reintento, no se pierde; pero si RabbitMQ pierde el anuncio, ese aviso solo se verá en la bandeja (Outbox en la fase 7).
+
+## 15. Contenedores y despliegue en Railway (adelanto de la fase 7)
+
+- **Una imagen para los 9 servicios.** El `Dockerfile` de la raíz compila todas las
+  apps y la variable `APP` elige cuál arranca. Se construye una vez y la misma imagen
+  sirve en local, en CI y en Railway; corre como usuario `node`, sin secretos dentro
+  (`.dockerignore` excluye `.env` y `secrets/`).
+- **Infraestructura que se configura sola.** Railway no puede montar archivos ni
+  maneja bien contenedores de un solo uso, así que el script de Postgres va dentro de
+  su imagen y RabbitMQ corre `init.sh` al arrancar (es idempotente). Si la
+  configuración de RabbitMQ falla, el broker se detiene: un despliegue fallido y
+  visible en lugar de servicios que no pueden conectarse.
+- **Dónde escucha cada servicio.** En local, los servicios internos siguen en
+  `127.0.0.1`; en contenedores, `HTTP_HOST=::` los abre a la red privada (IPv4 e IPv6,
+  como pide la red interna de Railway). Nada de eso tiene dominio público.
+- **El gateway detrás de un proxy.** Con `TRUST_PROXY_HOPS=1` la IP del cliente sale
+  de `X-Forwarded-For`; sin eso, todos los clientes compartirían el límite de
+  peticiones de la IP del proxy.
+- **Llaves en variables.** Las plataformas sin archivos reciben la llave PEM en
+  `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`; en desarrollo siguen los archivos. Se exige
+  exactamente una de las dos formas.
+- **Secretos con dueño.** En Railway cada secreto se define en un solo servicio (las
+  contraseñas de las bases en `postgres`, las de RabbitMQ en `rabbitmq`) y los demás
+  lo leen por referencia. Rotar uno es cambiarlo en un sitio.
+- **Simulador en una demo pública.** `NODE_ENV=production` sigue prohibiendo el
+  simulador salvo con `PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION=true`, un permiso
+  explícito y visible en la configuración, nunca un valor por defecto.

@@ -13,6 +13,7 @@ import { MessageConsumer } from './consumer.js';
 import { deadLetterQueueName } from './dead-letter.js';
 import {
   RETRY_DELAYS_MS,
+  timerQueueName,
   retryQueueArguments,
   retryQueueName,
 } from './retry-policy.js';
@@ -35,7 +36,16 @@ export interface MessagingModuleOptions {
    * Colas de espera para temporizadores (ver EventPublisher.publishDelayed):
    * nadie las consume; al caducar, cada mensaje pasa a `target`.
    */
-  timerQueues?: readonly { queue: string; target: string }[];
+  /**
+   * Colas de temporizadores sin consumidores: cada mensaje espera el plazo de
+   * la variable `delaySecondsEnv` y vuelve a `target`. La cola real se llama
+   * `timerQueueName(queue, plazo)`, una por plazo.
+   */
+  timerQueues?: readonly {
+    queue: string;
+    target: string;
+    delaySecondsEnv: string;
+  }[];
 }
 
 const CONNECTION_TIMEOUT_MS = 20_000;
@@ -83,17 +93,21 @@ function buildRabbitConfig(
           },
         })),
       ]),
-      ...timerQueues.map(({ queue, target }) => ({
-        name: queue,
-        options: {
-          durable: true,
-          arguments: {
-            'x-queue-type': 'classic',
-            'x-dead-letter-exchange': '',
-            'x-dead-letter-routing-key': target,
+      ...timerQueues.map(({ queue, target, delaySecondsEnv }) => {
+        const delayMs = config.getOrThrow<number>(delaySecondsEnv) * 1000;
+        return {
+          name: timerQueueName(queue, delayMs),
+          options: {
+            durable: true,
+            arguments: {
+              'x-queue-type': 'classic',
+              'x-message-ttl': delayMs,
+              'x-dead-letter-exchange': '',
+              'x-dead-letter-routing-key': target,
+            },
           },
-        },
-      })),
+        };
+      }),
     ],
     defaultPublishOptions: { persistent: true },
     connectionInitOptions: { wait: true, timeout: CONNECTION_TIMEOUT_MS },

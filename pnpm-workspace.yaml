@@ -1,0 +1,4 @@
+# Paquetes con scripts de compilación: pnpm exige decidir explícitamente.
+allowBuilds:
+  # Solo lo usa drizzle-kit para generar migraciones; no necesita compilarse.
+  esbuild: false

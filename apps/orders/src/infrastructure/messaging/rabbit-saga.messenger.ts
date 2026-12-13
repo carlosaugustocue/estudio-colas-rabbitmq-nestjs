@@ -6,7 +6,7 @@ import {
   SAGA_EVENTS_SCHEMA_VERSION,
   type MessageTrace,
 } from '@bookstore/contracts';
-import { EventPublisher } from '@bookstore/messaging';
+import { EventPublisher, timerQueueName } from '@bookstore/messaging';
 import type { SagaMessenger } from '../../domain/ports.js';
 
 /**
@@ -21,6 +21,7 @@ export const PAYMENT_DEADLINE_SCHEMA_VERSION = 1;
 @Injectable()
 export class RabbitSagaMessenger implements SagaMessenger {
   private readonly paymentTimeoutMs: number;
+  private readonly deadlineTimersQueue: string;
 
   constructor(
     private readonly publisher: EventPublisher,
@@ -28,6 +29,11 @@ export class RabbitSagaMessenger implements SagaMessenger {
   ) {
     this.paymentTimeoutMs =
       config.getOrThrow<number>('ORDERS_PAYMENT_TIMEOUT_SECONDS') * 1000;
+    // Una cola por plazo: ver timerQueueName.
+    this.deadlineTimersQueue = timerQueueName(
+      PAYMENT_DEADLINE_TIMERS_QUEUE,
+      this.paymentTimeoutMs,
+    );
   }
 
   async schedulePaymentDeadline(
@@ -35,7 +41,7 @@ export class RabbitSagaMessenger implements SagaMessenger {
     trace: MessageTrace,
   ): Promise<void> {
     await this.publisher.publishDelayed(
-      PAYMENT_DEADLINE_TIMERS_QUEUE,
+      this.deadlineTimersQueue,
       { orderId },
       this.paymentTimeoutMs,
       { schemaVersion: PAYMENT_DEADLINE_SCHEMA_VERSION, ...trace },

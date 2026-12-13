@@ -51,6 +51,7 @@ const CONSUMER_QUEUES = [
         {
           queue: PAYMENT_DEADLINE_TIMERS_QUEUE,
           target: PAYMENT_DEADLINES_QUEUE,
+          delaySecondsEnv: 'ORDERS_PAYMENT_TIMEOUT_SECONDS',
         },
       ],
     }),

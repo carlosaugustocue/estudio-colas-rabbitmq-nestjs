@@ -1,0 +1,10 @@
+# Plazos cortos para scripts/smoke-failures.sh (vencimiento de pedidos y
+# conciliación de pagos sin esperar 15 minutos):
+#   docker compose -f docker-compose.yml -f docker-compose.smoke.yml --profile apps up -d orders payments
+services:
+  orders:
+    environment:
+      ORDERS_PAYMENT_TIMEOUT_SECONDS: "60"
+  payments:
+    environment:
+      PAYMENTS_RECONCILE_AFTER_SECONDS: "10"

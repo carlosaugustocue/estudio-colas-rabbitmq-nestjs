@@ -72,3 +72,13 @@ export const retryQueueArguments = (queue: string, delayMs: number) => ({
   'x-dead-letter-exchange': '',
   'x-dead-letter-routing-key': queue,
 });
+
+/**
+ * Nombre de una cola de temporizadores con un plazo fijo. RabbitMQ solo vence
+ * mensajes desde la cabeza de la cola: si en una misma cola conviven plazos
+ * distintos (por ejemplo, al cambiar el plazo en la configuración), los cortos
+ * quedan atrapados detrás de los largos. Con una cola por plazo, todos sus
+ * mensajes tienen el mismo TTL y vencen en orden.
+ */
+export const timerQueueName = (base: string, delayMs: number): string =>
+  `${base}.${Math.round(delayMs)}ms`;

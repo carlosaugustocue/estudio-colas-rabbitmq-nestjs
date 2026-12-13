@@ -64,6 +64,15 @@ export const paymentsEnvSchema = baseEnvSchema
       .min(10)
       .default(120),
 
+    /**
+     * Despliegue de demostración: permite el simulador con NODE_ENV=production.
+     * Solo para mostrar el sistema sin pasarela real; nunca con clientes reales.
+     */
+    PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+
     PAYMENT_GATEWAY_URL: optional(z.url()),
     PAYMENT_GATEWAY_API_KEY: secret,
     PAYMENT_WEBHOOK_SECRET: secret,
@@ -92,7 +101,10 @@ export const paymentsEnvSchema = baseEnvSchema
       }
     }
     if (env.NODE_ENV === 'production') {
-      if (activeProviders(env).includes('simulator')) {
+      if (
+        activeProviders(env).includes('simulator') &&
+        !env.PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['PAYMENT_PROVIDER'],

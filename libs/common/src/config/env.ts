@@ -7,6 +7,12 @@ export const baseEnvSchema = z.object({
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace'])
     .default('info'),
+  /**
+   * Interfaz donde escucha el HTTP de los servicios internos. En local,
+   * 127.0.0.1 (nadie de fuera los alcanza); en contenedores, '::' para que
+   * los demás servicios de la red privada lleguen a ellos.
+   */
+  HTTP_HOST: z.string().min(1).default('127.0.0.1'),
 });
 
 export const rabbitEnvSchema = z.object({

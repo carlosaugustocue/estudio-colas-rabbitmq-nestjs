@@ -5,7 +5,8 @@ import { Logger } from 'nestjs-pino';
 
 /**
  * Arranque de un servicio interno: atiende su trabajo por RabbitMQ, y el
- * servidor HTTP solo expone /health en localhost (no accesible desde fuera).
+ * servidor HTTP expone /health (y los webhooks en payments) en HTTP_HOST:
+ * localhost en desarrollo, la red privada en contenedores.
  */
 export async function bootstrapInternalService(
   module: Type<unknown>,
@@ -19,8 +20,9 @@ export async function bootstrapInternalService(
   });
   app.useLogger(app.get(Logger));
   app.enableShutdownHooks();
+  const config = app.get(ConfigService);
   await app.listen(
-    app.get(ConfigService).getOrThrow<number>(portEnvKey),
-    '127.0.0.1',
+    config.getOrThrow<number>(portEnvKey),
+    config.get<string>('HTTP_HOST', '127.0.0.1'),
   );
 }

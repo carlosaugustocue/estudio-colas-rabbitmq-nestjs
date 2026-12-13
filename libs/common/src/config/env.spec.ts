@@ -12,6 +12,7 @@ describe('createEnvValidator', () => {
     expect(validate({ PORT: '3000', SECRET: 'super-secret' })).toEqual({
       NODE_ENV: 'development',
       LOG_LEVEL: 'info',
+      HTTP_HOST: '127.0.0.1',
       PORT: 3000,
       SECRET: 'super-secret',
     });
