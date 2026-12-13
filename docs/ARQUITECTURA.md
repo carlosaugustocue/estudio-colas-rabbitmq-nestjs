@@ -484,3 +484,20 @@ cliente ──Bearer JWT──► gateway ──RPC { actor } + x-actor-token─
 
 **Cómo probarlo.** `./scripts/smoke-identity.sh` publica directamente en `bookstore.rpc` con las credenciales de orders. Sin token, con el token de una clienta o con una firma alterada, catalog responde FORBIDDEN. Con el token real del admin, la identidad pasa (y la petición vacía la frena la validación).
 
+## 18. Fase 7: límite de peticiones en Redis
+
+**El problema.** El límite (100 peticiones por minuto por IP; 5 en login y registro) se contaba en la memoria del proceso del gateway. Con dos instancias, cada una contaba por su lado: un atacante tenía el doble de intentos. Además, un reinicio o un despliegue borraba los bloqueos en curso.
+
+**La solución.** `@nestjs/throttler` sigue decidiendo (qué ruta tiene qué límite, la respuesta 429 con `Retry-After`), pero la cuenta vive en Redis, compartida por todas las instancias. Es `RedisThrottlerStorage` (`apps/api-gateway/src/auth`), sobre la conexión `ioredis` que el gateway ya tenía.
+
+- **Atómico**: cada golpe es un script Lua. Leer la cuenta, sumar y decidir el bloqueo ocurren sin que otra petición se cuele en medio, aunque lleguen a la vez a instancias distintas.
+- **Mismo comportamiento que en memoria**: la ventana nace con el primer golpe y dura `ttl`; al pasar del límite se bloquea `blockDuration` (igual al `ttl` si no se indica) y la cuenta vuelve a cero cuando el bloqueo termina.
+- **Redis no acumula basura**: todas las claves (`throttle:<clave>:<nombre>:hits|block`) caducan solas.
+- **Por qué no un paquete**: `@nest-lab/throttler-storage-redis`, el habitual, declara compatibilidad solo hasta Nest 11. La interfaz es un único método y el script cabe en 20 líneas.
+
+**Si Redis falla.** La petición pasa sin límite (como mucho un aviso por minuto en el log) en vez de caer toda la API. Cada consulta a Redis tiene un tope de 250 ms para no dejar peticiones colgadas. El riesgo de fuerza bruta sobre el login sigue cubierto por el bloqueo de cuentas de auth (5 fallos → 15 minutos).
+
+**Pruebas.**
+- `pnpm test:e2e` (contra el Redis de desarrollo): cuenta, bloquea, dos instancias comparten la cuenta y se empieza de cero al terminar el bloqueo.
+- `./scripts/smoke-ratelimit.sh` (sistema en contenedores): gasta los 5 intentos de login, **reinicia el gateway** y comprueba que el sexto da 429.
+
