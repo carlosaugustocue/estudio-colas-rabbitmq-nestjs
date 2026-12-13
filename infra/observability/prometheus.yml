@@ -1,0 +1,32 @@
+# Prometheus: recoge métricas cada 15 s.
+#   - servicios Node: OpenTelemetry las expone en :9464/metrics (OTEL_METRICS_PORT)
+#   - RabbitMQ: plugin rabbitmq_prometheus en :15692 (mensajes por cola, consumidores)
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: bookstore-services
+    static_configs:
+      - targets:
+          - api-gateway:9464
+          - auth:9464
+          - catalog:9464
+          - inventory:9464
+          - orders:9464
+          - promotions:9464
+          - payments:9464
+          - notifications:9464
+          - payment-gateway-simulator:9464
+
+  # Métricas por cola (sin esto, RabbitMQ solo da totales agregados).
+  - job_name: rabbitmq-queues
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count]
+    static_configs:
+      - targets: [rabbitmq:15692]
+
+  - job_name: rabbitmq
+    static_configs:
+      - targets: [rabbitmq:15692]

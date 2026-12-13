@@ -1,5 +1,6 @@
 import type { NewOutboxMessage, OutboxMessage } from '@nestjs/outbox';
 import type { ExchangeName, MessageMetadata } from '@bookstore/contracts';
+import { TRACE_CONTEXT_HEADER } from '../telemetry/trace-context.js';
 
 /**
  * Cómo viaja un mensaje de RabbitMQ por la tabla del outbox:
@@ -13,6 +14,8 @@ export const OUTBOX_HEADERS = {
   METADATA: 'x-metadata',
   /** Solo temporizadores: caducidad (ms) del mensaje en su cola de espera. */
   EXPIRATION_MS: 'x-expiration-ms',
+  /** La traza activa al guardar el mensaje, para continuarla al publicar. */
+  TRACE_CONTEXT: TRACE_CONTEXT_HEADER,
 } as const;
 
 /** El exchange por defecto de AMQP: la routing key es el nombre de la cola. */
@@ -25,6 +28,7 @@ export function toOutboxMessage<T extends object>(input: {
   metadata: MessageMetadata;
   key?: string;
   expirationMs?: number;
+  traceContext?: string;
 }): NewOutboxMessage<T> {
   return {
     id: input.metadata.messageId,
@@ -34,6 +38,9 @@ export function toOutboxMessage<T extends object>(input: {
     headers: {
       [OUTBOX_HEADERS.EXCHANGE]: input.exchange,
       [OUTBOX_HEADERS.METADATA]: JSON.stringify(input.metadata),
+      ...(input.traceContext === undefined
+        ? {}
+        : { [OUTBOX_HEADERS.TRACE_CONTEXT]: input.traceContext }),
       ...(input.expirationMs === undefined
         ? {}
         : {
@@ -59,6 +66,7 @@ export function fromOutboxMessage(message: OutboxMessage): {
   payload: unknown;
   metadata: MessageMetadata;
   expiration?: string;
+  traceContext?: string;
 } {
   const exchange = message.headers[OUTBOX_HEADERS.EXCHANGE];
   const rawMetadata = message.headers[OUTBOX_HEADERS.METADATA];
@@ -77,5 +85,8 @@ export function fromOutboxMessage(message: OutboxMessage): {
     ...(message.headers[OUTBOX_HEADERS.EXPIRATION_MS] === undefined
       ? {}
       : { expiration: message.headers[OUTBOX_HEADERS.EXPIRATION_MS] }),
+    ...(message.headers[OUTBOX_HEADERS.TRACE_CONTEXT] === undefined
+      ? {}
+      : { traceContext: message.headers[OUTBOX_HEADERS.TRACE_CONTEXT] }),
   };
 }

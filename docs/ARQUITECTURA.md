@@ -516,3 +516,32 @@ El gateway publica su contrato HTTP con `@nestjs/swagger`: **Swagger UI en `/api
 
 Lo que no documenta todavía: las formas de las respuestas (los handlers devuelven lo que responde cada servicio por RPC, sin esquema de salida en el gateway) y los mensajes del WebSocket `/api/ws`.
 
+## 20. Fase 7: observabilidad (trazas y métricas)
+
+**Qué se ve.** Con `docker compose --profile apps --profile observability up -d`:
+
+| Herramienta | Dónde | Para qué |
+|---|---|---|
+| Jaeger | http://localhost:16686 | La traza de un pedido de punta a punta: HTTP, cada mensaje, cada relay del outbox, cada consulta SQL y la llamada a la pasarela |
+| Grafana | http://localhost:3001 | Tablero "Librería · colas, mensajes y API" (se abre solo, sin iniciar sesión) |
+| Prometheus | http://localhost:9090 | Las métricas en bruto y sus consultas |
+
+**Cómo.** OpenTelemetry estándar (Nest 12 no tiene paquete propio; su instrumentación de `@nestjs/core` no soporta la 12, así que no se usa). `telemetry/instrumentation.mjs` se carga **antes** que Nest (`node --import`, en el `CMD` del Dockerfile) y registra el hook ESM que permite parchear los módulos. Instrumenta solo lo que el proyecto usa: http y express (lo que entra), undici (el `fetch` saliente: payments → pasarela y su webhook), amqplib (cada publish y consume), pg, ioredis, pino (añade `trace_id` a cada log) y métricas del proceso Node.
+
+**Se activa solo si hay a dónde enviar.** `OTEL_EXPORTER_OTLP_ENDPOINT` (trazas) u `OTEL_METRICS_PORT` (métricas en `:9464/metrics`). Docker Compose las pone; en Railway no están, y el archivo no carga nada: ni hook ni SDK.
+
+**El punto difícil: la traza a través del outbox.** amqplib propaga la traza en la cabecera `traceparent` de cada mensaje, pero con el outbox el evento se guarda dentro de la petición y lo publica *después* el relay, en otro contexto: la traza se cortaba en la base de datos. Ahora `OutboxPublisher` guarda el contexto W3C activo junto a la fila (cabecera `x-trace-context` del outbox) y `RabbitOutboxTransport` lo restaura al publicar, dentro de un span `outbox relay <routing key>` que además muestra cuánto esperó el mensaje en la tabla. Resultado comprobado: un checkout es **una sola traza** de 7 servicios (gateway → orders → promotions → inventory → payments → pasarela → webhook → orders → inventory/promotions/notifications), unos 190 spans en ~640 ms.
+
+**Métricas propias** (`libs/messaging/src/telemetry`): `bookstore_messages_consumed_total{queue, outcome}` con `outcome` = `ok`, `retry`, `dead-letter`, `invalid` o `requeue`, y `bookstore_message_processing_duration` (histograma, segundos). RabbitMQ aporta las suyas con su plugin `rabbitmq_prometheus` (mensajes y consumidores por cola, en `/metrics/detailed`).
+
+**El tablero**, de lo urgente al detalle:
+1. Indicadores: mensajes en DLQ (rojo desde 1), mensajes esperando consumidor, latencia p95 y errores 5xx del gateway.
+2. Colas: mensajes procesados por servicio y resultado, colas con mensajes, tiempo del handler p95 por cola, consumidores por cola (si una cola de trabajo baja a 0, su servicio está caído).
+3. HTTP: peticiones por código y latencia p95 por ruta.
+4. Procesos: retraso del event loop, memoria y consultas SQL p95 por servicio.
+
+**Límites conocidos.**
+- Sin instrumentación de Nest, las trazas no muestran guards, pipes ni servicios internos: van de la petición HTTP al mensaje y a la consulta SQL.
+- Al apagar un servicio se pueden perder las trazas de sus últimos segundos (no se escuchan señales para no interferir con el apagado de Nest).
+- En Railway no hay Jaeger, Prometheus ni Grafana: serían 3 servicios más, con su costo. Para activarlo bastaría con un endpoint OTLP (por ejemplo un servicio gestionado con plan gratuito) en `OTEL_EXPORTER_OTLP_ENDPOINT`.
+

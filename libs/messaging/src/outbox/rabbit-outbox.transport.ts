@@ -6,6 +6,7 @@ import {
   type OutboxMessage,
 } from '@nestjs/outbox';
 import { MessageNotPublishedError } from '../event-publisher.service.js';
+import { withRestoredTrace } from '../telemetry/trace-context.js';
 import { toPublishOptions } from '../message-metadata.js';
 import {
   MalformedOutboxMessageError,
@@ -37,11 +38,30 @@ export class RabbitOutboxTransport extends OutboxTransport {
       }
       throw error;
     }
-    const { exchange, routingKey, payload, metadata, expiration } = decoded;
-    const accepted = await this.amqp.publish(exchange, routingKey, payload, {
-      ...toPublishOptions(metadata),
-      ...(expiration === undefined ? {} : { expiration }),
-    });
+    const {
+      exchange,
+      routingKey,
+      payload,
+      metadata,
+      expiration,
+      traceContext,
+    } = decoded;
+    // Continúa la traza de quien guardó el mensaje (la petición o el consumo
+    // que lo produjo): la publicación cuelga de ella, no de una traza nueva.
+    const accepted = await withRestoredTrace(
+      traceContext,
+      `outbox relay ${routingKey}`,
+      {
+        'messaging.destination.name': exchange,
+        'messaging.rabbitmq.destination.routing_key': routingKey,
+        'messaging.message.id': metadata.messageId,
+      },
+      () =>
+        this.amqp.publish(exchange, routingKey, payload, {
+          ...toPublishOptions(metadata),
+          ...(expiration === undefined ? {} : { expiration }),
+        }),
+    );
     if (!accepted) {
       throw new MessageNotPublishedError(exchange, routingKey);
     }

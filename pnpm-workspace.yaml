@@ -4,3 +4,5 @@ allowBuilds:
   esbuild: false
   # Telemetría de swagger-ui: no se ejecuta.
   "@scarf/scarf": false
+  # Solo imprime avisos de versión al instalar (lo trae el SDK de OpenTelemetry).
+  protobufjs: false

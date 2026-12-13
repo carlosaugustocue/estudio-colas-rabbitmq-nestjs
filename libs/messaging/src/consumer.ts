@@ -5,11 +5,23 @@ import type { z } from 'zod';
 import type { MessageMetadata, MessageTrace } from '@bookstore/contracts';
 import { readMessageMetadata } from './message-metadata.js';
 import {
+  recordConsumed,
+  type ConsumeOutcome,
+} from './telemetry/message-metrics.js';
+import {
   RETRY_ATTEMPT_HEADER,
   decideOnFailure,
   deliveryOf,
   type Delivery,
 } from './retry-policy.js';
+
+/** Qué pasó con un mensaje cuyo handler falló, para las métricas. */
+const failureOutcome = (result: Nack | undefined): ConsumeOutcome => {
+  if (result === undefined) {
+    return 'retry';
+  }
+  return result.requeue ? 'requeue' : 'dead-letter';
+};
 
 /** Para responder a un mensaje: misma cadena (correlationId) y este mensaje como causa. */
 export const traceFrom = (meta: MessageMetadata): MessageTrace => ({
@@ -55,6 +67,7 @@ export class MessageConsumer {
       meta = readMessageMetadata(message);
     } catch {
       logger.warn({ msg: 'Mensaje sin metadatos válidos → DLQ', routingKey });
+      recordConsumed(options.queue, 'invalid');
       return new Nack(false);
     }
     const parsed = schema.safeParse(payload);
@@ -64,6 +77,7 @@ export class MessageConsumer {
         routingKey,
         messageId: meta.messageId,
       });
+      recordConsumed(options.queue, 'invalid');
       return new Nack(false);
     }
 
@@ -75,12 +89,17 @@ export class MessageConsumer {
       correlationId: meta.correlationId,
       attempt: delivery.attempt,
     };
+    const startedAt = performance.now();
+    const elapsed = () => (performance.now() - startedAt) / 1000;
     try {
       const outcome = await handler(parsed.data, meta, delivery);
       logger.log({ msg: 'Mensaje procesado', outcome, ...context });
+      recordConsumed(options.queue, 'ok', elapsed());
       return undefined;
     } catch (error: unknown) {
-      return this.onFailure(options, delivery, context, error);
+      const result = await this.onFailure(options, delivery, context, error);
+      recordConsumed(options.queue, failureOutcome(result), elapsed());
+      return result;
     }
   }
 

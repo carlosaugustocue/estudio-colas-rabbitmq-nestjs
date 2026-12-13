@@ -49,6 +49,8 @@ COPY --chown=node:node package.json ./
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /out/apps ./apps
+# Telemetría: se carga antes que Nest y solo se activa si hay a dónde enviar.
+COPY --chown=node:node telemetry ./telemetry
 USER node
 # exec: el proceso Node recibe SIGTERM directamente y cierra limpio.
-CMD ["sh", "-c", "test -n \"$APP\" || { echo 'Falta la variable APP' >&2; exit 1; }; exec node \"dist/apps/$APP/main.js\""]
+CMD ["sh", "-c", "test -n \"$APP\" || { echo 'Falta la variable APP' >&2; exit 1; }; exec node --import ./telemetry/instrumentation.mjs \"dist/apps/$APP/main.js\""]

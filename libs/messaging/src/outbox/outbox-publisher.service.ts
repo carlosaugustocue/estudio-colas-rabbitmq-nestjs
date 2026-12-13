@@ -11,6 +11,7 @@ import {
   type PublishContext,
 } from '../event-publisher.service.js';
 import { createMessageMetadata } from '../message-metadata.js';
+import { captureTraceContext } from '../telemetry/trace-context.js';
 import { DEFAULT_EXCHANGE, toOutboxMessage } from './outbox-message.js';
 
 export class OutboxTransactionRequiredError extends Error {
@@ -88,7 +89,14 @@ export class OutboxPublisher {
       ...context,
     });
     await this.outbox.add(tx, [
-      toOutboxMessage({ exchange, routingKey, payload, metadata, ...options }),
+      toOutboxMessage({
+        exchange,
+        routingKey,
+        payload,
+        metadata,
+        traceContext: captureTraceContext(),
+        ...options,
+      }),
     ]);
     // Al confirmar, despierta al relay: el mensaje sale ya, sin esperar al sondeo.
     this.transactions.afterCommit(() => this.outbox.notify());

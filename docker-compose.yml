@@ -2,6 +2,8 @@
 # Uso:  ./scripts/generate-env.sh && pnpm jwt:keys   (solo la primera vez)
 #       docker compose up -d                     → solo infraestructura (desarrollo con pnpm start:*)
 #       docker compose --profile apps up -d      → todo el sistema en contenedores
+#       docker compose --profile apps --profile observability up -d
+#                                                → además Jaeger, Prometheus y Grafana
 name: bookstore
 
 x-app: &app
@@ -36,6 +38,11 @@ x-app-env: &app-env
   PAYMENTS_WEBHOOK_URL: http://payments:${PAYMENTS_PORT}/webhooks/simulator
   # Demostración: simulador de pagos con NODE_ENV=production (nunca con clientes reales).
   PAYMENTS_ALLOW_SIMULATOR_IN_PRODUCTION: "true"
+  # Telemetría (telemetry/instrumentation.mjs): trazas a Jaeger por OTLP y
+  # métricas en :9464/metrics para Prometheus. Sin el perfil observability,
+  # el envío de trazas falla en silencio y no afecta al servicio.
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_METRICS_PORT: "9464"
 
 services:
   rabbitmq:
@@ -170,7 +177,53 @@ services:
       # Los clientes tokenizan la tarjeta directamente en la "pasarela".
       - "127.0.0.1:${SIMULATOR_PORT}:${SIMULATOR_PORT}"
 
+  # ── Observabilidad (perfil observability) ───────────────────
+  jaeger:
+    # Trazas: recibe OTLP en 4318 y las muestra en su interfaz.
+    image: jaegertracing/jaeger:2.14.0
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
+      # OTLP/HTTP, para los servicios en desarrollo (pnpm start:*).
+      - "127.0.0.1:4318:4318"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.8.0
+    profiles: ["observability"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      # Solo localhost: se puede mirar sin iniciar sesión; editar pide admin.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/libreria.json
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    depends_on: [prometheus, jaeger]
+    restart: unless-stopped
+
 volumes:
   rabbitmq-data:
   postgres-data:
   redis-data:
+  prometheus-data:
+  grafana-data:
