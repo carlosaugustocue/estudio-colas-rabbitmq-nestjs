@@ -395,9 +395,12 @@ Los guards globales del gateway (JWT, roles, límite de peticiones) se aplicaban
 - **Dónde escucha cada servicio.** En local, los servicios internos siguen en
   `127.0.0.1`; en contenedores, `HTTP_HOST=::` los abre a la red privada (IPv4 e IPv6,
   como pide la red interna de Railway). Nada de eso tiene dominio público.
-- **El gateway detrás de un proxy.** Con `TRUST_PROXY_HOPS=1` la IP del cliente sale
-  de `X-Forwarded-For`; sin eso, todos los clientes compartirían el límite de
-  peticiones de la IP del proxy.
+- **El gateway detrás de un proxy.** Railway antepone dos saltos y reescribe la
+  cabecera que mande el cliente: `X-Forwarded-For: <cliente>, <borde de Railway>`.
+  Con `TRUST_PROXY_HOPS=2` la IP del cliente sale de ahí. Con 1 (el valor inicial,
+  corregido en la fase 7) la clave del límite era la IP del borde de Railway:
+  clientes distintos compartían cuenta y una sola persona podía bloquear el login
+  de todos los que entraban por el mismo borde.
 - **Llaves en variables.** Las plataformas sin archivos reciben la llave PEM en
   `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`; en desarrollo siguen los archivos. Se exige
   exactamente una de las dos formas.

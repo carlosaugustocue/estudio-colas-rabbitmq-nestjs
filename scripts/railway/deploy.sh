@@ -210,7 +210,7 @@ setup() {
     set_vars "$svc" "${vars[@]}"
   done
 
-  set_vars api-gateway GATEWAY_PORT=3000 TRUST_PROXY_HOPS=1 \
+  set_vars api-gateway GATEWAY_PORT=3000 TRUST_PROXY_HOPS=2 \
     "REDIS_HOST=$(ref Redis REDISHOST)" "REDIS_PORT=$(ref Redis REDISPORT)" \
     "REDIS_PASSWORD=$(ref Redis REDISPASSWORD)"
   # Llave pública en todos los servicios del bus: cada uno verifica el token

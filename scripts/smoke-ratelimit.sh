@@ -15,9 +15,12 @@ fail() { printf '  ✘ %s\n' "$1"; FAILS=$((FAILS + 1)); }
 expect_eq() { if [[ "$2" == "$3" ]]; then ok "$1 ($2)"; else fail "$1: esperado $3, llegó $2"; fi; }
 
 # Un email que no existe: no toca el bloqueo de cuentas de auth, solo el límite por IP.
+# Credenciales inventadas en cada ejecución: así no queda ningún par fijo en el repo.
+FAKE_PASS="NoExiste-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+login_body() { printf '{"email":"nadie.%s@libros.co","password":"%s"}' "$RANDOM" "$FAKE_PASS"; }
 login() {
   curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
-    "$API/auth/login" -d "{\"email\":\"nadie.$RANDOM@libros.co\",\"password\":\"NoExiste2026xY\"}"
+    "$API/auth/login" -d "$(login_body)"
 }
 throttle_keys() {
   docker compose exec -T redis redis-cli -a "$REDIS_PASSWORD" --no-auth-warning \
@@ -43,7 +46,7 @@ curl -sf "$API/health" >/dev/null && ok "el gateway volvió" || fail "el gateway
 
 echo "3. El límite sobrevivió al reinicio"
 HEADERS=$(curl -s -D - -o /dev/null -X POST -H 'content-type: application/json' \
-  "$API/auth/login" -d '{"email":"nadie@libros.co","password":"NoExiste2026xY"}')
+  "$API/auth/login" -d "$(login_body)")
 CODE=$(echo "$HEADERS" | head -1 | awk '{print $2}')
 expect_eq "el sexto intento, ya con el gateway nuevo" "$CODE" 429
 echo "$HEADERS" | grep -qi '^retry-after: [0-9]' && ok "responde Retry-After" || fail "falta Retry-After"
