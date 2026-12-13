@@ -65,7 +65,9 @@ jobs:
               - infra/rabbitmq/**
 
   deploy-infra:
-    name: Desplegar ${{ matrix.service }}
+    # Nombre fijo: si el job se salta, GitHub no expande la matriz y mostraría
+    # "${{ matrix.service }}" literal. Al correr, añade solo "(postgres)", etc.
+    name: Desplegar infraestructura
     needs: [checks, changes]
     if: >-
       github.ref == 'refs/heads/main' &&
@@ -130,7 +132,11 @@ jobs:
   verify:
     name: Gateway sano
     needs: [deploy-apps]
-    if: needs.deploy-apps.result == 'success' && vars.RAILWAY_GATEWAY_URL != ''
+    # !cancelled(): sin él, si deploy-infra se saltó (infra sin cambios), GitHub
+    # salta también este job aunque las apps se hayan desplegado bien.
+    if: >-
+      !cancelled() && needs.deploy-apps.result == 'success' &&
+      vars.RAILWAY_GATEWAY_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
