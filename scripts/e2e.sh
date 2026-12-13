@@ -26,7 +26,14 @@ log() { printf '\n▶ %s\n' "$*"; }
 
 # Secretos de prueba: se crean si no existen (en CI, siempre).
 [[ -f .env ]] || ./scripts/generate-env.sh
-[[ -f secrets/jwt/private.pem ]] || ./scripts/generate-jwt-keys.sh
+if [[ ! -f secrets/jwt/private.pem ]]; then
+  ./scripts/generate-jwt-keys.sh
+  # Llaves de un solo uso: los contenedores corren como "node" (uid 1000) y en
+  # GitHub Actions el dueño del archivo es otro uid, así que 600 no basta para
+  # leerlas. Las llaves que ya existían (las tuyas) no se tocan.
+  chmod 755 secrets secrets/jwt
+  chmod 644 secrets/jwt/private.pem
+fi
 set -a; . ./.env; set +a
 
 rm -rf "$RESULTS" && mkdir -p "$RESULTS"
