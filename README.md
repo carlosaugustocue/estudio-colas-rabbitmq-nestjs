@@ -17,7 +17,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 4 | Pasarelas Wompi y Stripe, fallos de pago, reintentos, plazos, cancelación y devoluciones, DLQ | ✅ |
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
-| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI | en curso |
+| 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI ✅ | ✅ |
 
 ## Requisitos
 
@@ -48,7 +48,7 @@ pnpm start:gateway          # api-gateway
 docker compose --profile apps up -d --build   # infraestructura + los 9 servicios
 docker compose --profile apps down            # apagar (los datos quedan en los volúmenes)
 
-# Con trazas, métricas y tablero (Jaeger :16686, Grafana :3001, Prometheus :9090)
+# Con trazas, métricas y tablero (Jaeger :16686, Grafana :3100, Prometheus :9090)
 docker compose --profile apps --profile observability up -d --build
 ```
 
@@ -115,7 +115,7 @@ Necesita en el repositorio (Settings → Secrets and variables → Actions):
 | **Documentación de la API (Swagger UI)**: todas las rutas, con *Try it out* y *Authorize* | http://localhost:3000/api/docs (en Railway: `<gateway>/api/docs`) |
 | Documento OpenAPI (para generar clientes) | http://localhost:3000/api/docs-json |
 | **Trazas de cada pedido (Jaeger)**: requiere `--profile observability` | http://localhost:16686 |
-| **Tablero de colas, mensajes y API (Grafana)** | http://localhost:3001 |
+| **Tablero de colas, mensajes y API (Grafana)** | http://localhost:3100 |
 | Métricas en bruto (Prometheus) | http://localhost:9090 |
 | Bandeja de correos de prueba | http://localhost:8025 |
 | Postgres (una base por servicio) | `localhost:5440` |
@@ -290,6 +290,8 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 | `pnpm test` | Tests unitarios (Vitest) |
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
+| `pnpm test:e2e` | Tests e2e de Vitest contra la infraestructura de desarrollo |
+| `pnpm e2e:stack` | Sistema completo en contenedores y los 8 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
 | `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
 | `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |

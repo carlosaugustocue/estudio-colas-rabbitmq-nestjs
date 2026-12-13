@@ -14,3 +14,4 @@ coverage/
 .vscode/
 .idea/
 docs/
+e2e-results/

@@ -1,7 +1,8 @@
 # Integración continua y despliegue en Railway.
 #
-#   - Cada push y pull request: tipos, lint y tests unitarios.
-#   - Push a main con los checks en verde: despliega en Railway lo que cambió
+#   - Cada push y pull request: tipos, lint y tests unitarios, y las pruebas de
+#     punta a punta (scripts/e2e.sh) contra el sistema completo en contenedores.
+#   - Push a main con todo en verde: despliega en Railway lo que cambió
 #     (código → los 9 servicios Node; infra/postgres o infra/rabbitmq → solo esa
 #     pieza) y comprueba que el gateway responda.
 #
@@ -38,6 +39,32 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
 
+  e2e:
+    name: Punta a punta
+    needs: [checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      # smoke-identity.sh usa amqplib para hacerse pasar por un servicio.
+      - run: pnpm install --frozen-lockfile
+      # Secretos y llaves de un solo uso: se generan aquí y mueren con el runner.
+      - name: Sistema completo y los 8 scripts de prueba
+        run: ./scripts/e2e.sh
+      - name: Resultados
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: e2e-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
   changes:
     name: Qué cambió
     if: github.event_name != 'pull_request'
@@ -68,7 +95,7 @@ jobs:
     # Nombre fijo: si el job se salta, GitHub no expande la matriz y mostraría
     # "${{ matrix.service }}" literal. Al correr, añade solo "(postgres)", etc.
     name: Desplegar infraestructura
-    needs: [checks, changes]
+    needs: [checks, e2e, changes]
     if: >-
       github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.postgres == 'true' || needs.changes.outputs.rabbitmq == 'true' ||
@@ -104,10 +131,10 @@ jobs:
   deploy-apps:
     # Nombre fijo por lo mismo que deploy-infra; al correr queda "Desplegar servicio (auth)", etc.
     name: Desplegar servicio
-    needs: [checks, changes, deploy-infra]
+    needs: [checks, e2e, changes, deploy-infra]
     if: >-
       always() && github.ref == 'refs/heads/main' &&
-      needs.checks.result == 'success' &&
+      needs.checks.result == 'success' && needs.e2e.result == 'success' &&
       (needs.deploy-infra.result == 'success' || needs.deploy-infra.result == 'skipped') &&
       (needs.changes.outputs.apps == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest

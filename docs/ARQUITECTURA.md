@@ -523,7 +523,7 @@ Lo que no documenta todavía: las formas de las respuestas (los handlers devuelv
 | Herramienta | Dónde | Para qué |
 |---|---|---|
 | Jaeger | http://localhost:16686 | La traza de un pedido de punta a punta: HTTP, cada mensaje, cada relay del outbox, cada consulta SQL y la llamada a la pasarela |
-| Grafana | http://localhost:3001 | Tablero "Librería · colas, mensajes y API" (se abre solo, sin iniciar sesión) |
+| Grafana | http://localhost:3100 | Tablero "Librería · colas, mensajes y API" (se abre solo, sin iniciar sesión) |
 | Prometheus | http://localhost:9090 | Las métricas en bruto y sus consultas |
 
 **Cómo.** OpenTelemetry estándar (Nest 12 no tiene paquete propio; su instrumentación de `@nestjs/core` no soporta la 12, así que no se usa). `telemetry/instrumentation.mjs` se carga **antes** que Nest (`node --import`, en el `CMD` del Dockerfile) y registra el hook ESM que permite parchear los módulos. Instrumenta solo lo que el proyecto usa: http y express (lo que entra), undici (el `fetch` saliente: payments → pasarela y su webhook), amqplib (cada publish y consume), pg, ioredis, pino (añade `trace_id` a cada log) y métricas del proceso Node.
@@ -544,4 +544,19 @@ Lo que no documenta todavía: las formas de las respuestas (los handlers devuelv
 - Sin instrumentación de Nest, las trazas no muestran guards, pipes ni servicios internos: van de la petición HTTP al mensaje y a la consulta SQL.
 - Al apagar un servicio se pueden perder las trazas de sus últimos segundos (no se escuchan señales para no interferir con el apagado de Nest).
 - En Railway no hay Jaeger, Prometheus ni Grafana: serían 3 servicios más, con su costo. Para activarlo bastaría con un endpoint OTLP (por ejemplo un servicio gestionado con plan gratuito) en `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+## 21. Fase 7: pruebas de punta a punta en CI
+
+Los 8 scripts `smoke-*.sh` (login y roles, catálogo, compra, fallos de pago, promociones, notificaciones, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
+
+**`scripts/e2e.sh`** es lo mismo en local y en CI:
+1. Crea `.env` y las llaves JWT si no existen (en CI siempre: secretos de un solo uso que mueren con el runner).
+2. Construye la imagen y levanta infraestructura y los 9 servicios con `docker-compose.smoke.yml` (plazos cortos: el pedido vence en 60 s y la conciliación de pagos corre a los 10 s, para probar fallos sin esperar 15 minutos).
+3. Espera a que **cada** servicio responda su `/health` (comprobado desde dentro de su contenedor), no un `sleep` fijo.
+4. Corre los scripts en orden, con 61 s entre uno y otro: registro y login admiten 5 peticiones por minuto por IP y todas las pruebas salen de la misma.
+5. Deja cada salida en `e2e-results/` (y los logs de los contenedores si algo falla), que GitHub guarda 7 días como artefacto.
+
+**Orden del workflow:** `Tipos, lint y tests` → `Punta a punta` → (solo en `main`) `Desplegar infraestructura` / `Desplegar servicio` → `Gateway sano`.
+
+**Costo:** unos 15 minutos por ejecución, sobre todo por las esperas entre scripts y la prueba de fallos de pago, que espera vencimientos reales. Los runners de GitHub son gratuitos en minutos limitados para repositorios privados; si se quedara corto, el primer recorte sería correr `e2e` solo en `main` y en pull requests, no en cada push a ramas.
 

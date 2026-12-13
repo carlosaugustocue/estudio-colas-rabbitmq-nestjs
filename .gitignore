@@ -20,3 +20,6 @@ coverage/
 
 # Llaves JWT
 secrets/
+
+# Resultados de scripts/e2e.sh
+e2e-results/
