@@ -41,10 +41,11 @@ check() {
   fi
 }
 
-# wait_for <descripción> <comando que debe terminar bien>: consistencia eventual, hasta ~5 s
+# wait_for <descripción> <comando que debe terminar bien>: consistencia eventual.
+# Espera hasta WAIT_SECONDS (5 por defecto) y sigue en cuanto se cumple.
 wait_for() {
   local desc="$1"; shift
-  for _ in $(seq 1 25); do
+  for _ in $(seq 1 $(( ${WAIT_SECONDS:-5} * 5 ))); do
     if "$@" >/dev/null 2>&1; then ok "$desc"; return 0; fi
     sleep 0.2
   done
@@ -148,7 +149,9 @@ expect_eq "el kardex no se puede editar" \
 
 spy_count() { mgmt "$MGMT/queues/$VHOST/$SPY" | json "d.get('messages', 0)"; }
 stock_low_arrived() { [[ $(spy_count) -ge 1 ]]; }
-wait_for "llegó un evento stock.low al cruzar el umbral" stock_low_arrived
+# Sale por el Outbox de inventory (revisa su tabla cada 1 s): con el runner de CI
+# cargado por las bajas simultáneas puede tardar más de 5 s.
+WAIT_SECONDS=20 wait_for "llegó un evento stock.low al cruzar el umbral" stock_low_arrived
 sleep 0.5
 expect_eq "eventos stock.low (solo al cruzar, no en cada baja)" "$(spy_count)" 1
 
