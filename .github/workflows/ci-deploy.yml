@@ -2,9 +2,13 @@
 #
 #   - Cada push y pull request: tipos, lint y tests unitarios, y las pruebas de
 #     punta a punta (scripts/e2e.sh) contra el sistema completo en contenedores.
-#   - Push a main con todo en verde: despliega en Railway lo que cambió
-#     (código → los 9 servicios Node; infra/postgres o infra/rabbitmq → solo esa
-#     pieza) y comprueba que el gateway responda.
+#   - Push a main con todo en verde: despliega en Railway lo que cambió desde
+#     el último commit de main que pasó el workflow completo (código → los 9
+#     servicios Node; infra/postgres o infra/rabbitmq → solo esa pieza) y
+#     comprueba que el gateway responda. Así un despliegue bloqueado por un
+#     fallo se recupera en el siguiente push que pase.
+#   - Run workflow (a mano): despliega los 9 servicios; RabbitMQ y Postgres
+#     solo si se marca "infra" (reiniciarlos corta la tienda unos segundos).
 #
 # Secretos y variables del repositorio (Settings → Secrets and variables → Actions):
 #   secrets.RAILWAY_TOKEN      token de proyecto de Railway (solo el entorno production)
@@ -18,6 +22,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      infra:
+        description: También RabbitMQ y Postgres (los reinicia unos segundos)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,15 +78,36 @@ jobs:
     name: Qué cambió
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       apps: ${{ steps.filter.outputs.apps }}
       postgres: ${{ steps.filter.outputs.postgres }}
       rabbitmq: ${{ steps.filter.outputs.rabbitmq }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Base = último commit de main con el workflow en verde (todo lo que
+      # cambió desde entonces está sin desplegar). Sin ninguno, o si no es
+      # ancestro del commit actual, el commit anterior al push.
+      - id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-deploy.yml \
+            --branch main --status success --limit 1 --json headSha -q '.[0].headSha // ""')
+          if [[ -z "$base" ]] || ! git merge-base --is-ancestor "$base" HEAD; then
+            base="$BEFORE"
+          fi
+          echo "Comparando contra $base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - id: filter
         uses: dorny/paths-filter@v4
         with:
+          base: ${{ steps.base.outputs.sha }}
           filters: |
             apps:
               - apps/**
@@ -99,7 +129,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (needs.changes.outputs.postgres == 'true' || needs.changes.outputs.rabbitmq == 'true' ||
-       github.event_name == 'workflow_dispatch')
+       (github.event_name == 'workflow_dispatch' && inputs.infra))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production

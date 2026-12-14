@@ -98,7 +98,8 @@ railway login
   tres; `infra/postgres` o `infra/rabbitmq` → solo esa pieza. Los cambios que solo
   tocan documentación no despliegan.
 - **Al final:** comprueba que `GET /api/health` del gateway responda.
-- Se puede lanzar a mano desde la pestaña Actions (*Run workflow*): despliega todo.
+- Despliega lo que cambió desde el último commit de `main` que pasó el workflow completo, así que un despliegue bloqueado por un fallo se recupera en el siguiente push que pase.
+- Se puede lanzar a mano desde la pestaña Actions (*Run workflow*): despliega los 9 servicios, y RabbitMQ y Postgres solo si se marca la casilla "infra".
 
 Necesita en el repositorio (Settings → Secrets and variables → Actions):
 
