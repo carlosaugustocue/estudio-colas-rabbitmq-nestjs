@@ -15,6 +15,13 @@
       "when": 1797201183580,
       "tag": "0001_fase8_avisos_envio",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797213755415,
+      "tag": "0002_fase8_avisos_cuenta",
+      "breakpoints": true
     }
   ]
 }

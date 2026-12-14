@@ -52,6 +52,7 @@ const bookIdParam = { schema: z.uuid() };
 export const actorOf = (user: AccessTokenClaims): Actor => ({
   id: user.sub,
   role: user.role,
+  emailVerified: user.emailVerified,
 });
 
 /** Catálogo público (lectura) y gestión de libros (solo ADMIN). */

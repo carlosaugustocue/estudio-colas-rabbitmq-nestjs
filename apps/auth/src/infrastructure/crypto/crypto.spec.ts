@@ -44,6 +44,7 @@ describe('JoseTokenIssuer', () => {
       sub: '11111111-1111-4111-8111-111111111111',
       email: 'ana@libros.co',
       role: 'ADMIN',
+      emailVerified: true,
     });
 
     const { payload } = await jwtVerify(
@@ -59,6 +60,7 @@ describe('JoseTokenIssuer', () => {
     expect(payload).toMatchObject({
       sub: '11111111-1111-4111-8111-111111111111',
       role: 'ADMIN',
+      emailVerified: true,
     });
     expect(payload.exp! - payload.iat!).toBe(900);
     expect(decodeProtectedHeader(token)).toMatchObject({

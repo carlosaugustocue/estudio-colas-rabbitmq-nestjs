@@ -7,6 +7,8 @@ export interface AccessTokenClaims {
   sub: string;
   email: string;
   role: Role;
+  /** El usuario confirmó que el email es suyo. Hace falta para comprar. */
+  emailVerified: boolean;
 }
 
 export const JWT_ISSUER = 'bookstore-auth';

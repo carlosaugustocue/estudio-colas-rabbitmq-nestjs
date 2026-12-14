@@ -13,8 +13,31 @@ const customer: AccessTokenClaims = {
   sub: USER,
   email: 'cliente@libros.co',
   role: 'CUSTOMER',
+  emailVerified: false,
 };
 const admin: AccessTokenClaims = { ...customer, role: 'ADMIN' };
+
+describe('email verificado declarado', () => {
+  const claimed = claimedIdentity({
+    actor: { id: USER, role: 'CUSTOMER', emailVerified: true },
+  });
+
+  it('se lee del actor', () => {
+    expect(claimed).toEqual({ id: USER, role: 'CUSTOMER', emailVerified: true });
+  });
+
+  it('un token sin verificar no respalda "emailVerified: true"', () => {
+    expect(
+      decideIdentity(claimed!, { present: true, claims: customer }),
+    ).toEqual({ allowed: false, reason: 'mismatch' });
+    expect(
+      decideIdentity(claimed!, {
+        present: true,
+        claims: { ...customer, emailVerified: true },
+      }),
+    ).toEqual({ allowed: true });
+  });
+});
 
 describe('claimedIdentity', () => {
   it('lee actor { id, role } y actorId', () => {

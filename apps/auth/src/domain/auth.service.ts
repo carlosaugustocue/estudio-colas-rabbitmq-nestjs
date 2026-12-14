@@ -25,20 +25,14 @@ import {
   type UserRecord,
   type UsersRepository,
 } from './ports.js';
+import { AccountService } from './account.service.js';
 import { SECURITY_POLICY } from './security-policy.js';
+import { SessionService, toPublicUser } from './session.service.js';
 
 const INVALID_CREDENTIALS = 'Email o contraseña incorrectos';
 const INVALID_REFRESH = 'Sesión inválida o vencida';
 
-export function toPublicUser(user: UserRecord): PublicUser {
-  return {
-    id: user.id,
-    email: user.email,
-    fullName: user.fullName,
-    role: user.role,
-    createdAt: user.createdAt.toISOString(),
-  };
-}
+export { toPublicUser } from './session.service.js';
 
 @Injectable()
 export class AuthService {
@@ -55,6 +49,8 @@ export class AuthService {
     @Inject(AUTH_PORTS.EVENTS) private readonly events: AuthEventsPublisher,
     @Inject(AUTH_PORTS.CLOCK) private readonly clock: Clock,
     @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
+    private readonly sessions: SessionService,
+    private readonly account: AccountService,
   ) {}
 
   async register(
@@ -71,10 +67,12 @@ export class AuthService {
           passwordHash,
           role: 'CUSTOMER',
         });
-        await this.events.userRegistered(created, correlationId);
+        // El correo de bienvenida trae el enlace para confirmar el email.
+        const verification = await this.account.newLink(created, 'VERIFY_EMAIL');
+        await this.events.userRegistered(created, verification, correlationId);
         return created;
       });
-      return rpcOk(await this.startSession(user));
+      return rpcOk(await this.sessions.start(user));
     } catch (error: unknown) {
       if (error instanceof EmailTakenError) {
         return rpcFail('EMAIL_TAKEN', 'Ya existe una cuenta con ese email');
@@ -105,7 +103,7 @@ export class AuthService {
     if (user.failedLoginAttempts > 0 || user.lockedUntil) {
       await this.users.setLoginFailures(user.id, 0, null);
     }
-    return rpcOk(await this.startSession(user));
+    return rpcOk(await this.sessions.start(user));
   }
 
   async refresh(req: RefreshRequest): Promise<RpcResult<TokenPair>> {
@@ -131,7 +129,7 @@ export class AuthService {
     if (!user) {
       return rpcFail('INVALID_REFRESH_TOKEN', INVALID_REFRESH);
     }
-    return rpcOk(await this.issueTokens(user, record.familyId));
+    return rpcOk(await this.sessions.issueTokens(user, record.familyId));
   }
 
   async logout(req: RefreshRequest): Promise<RpcResult<{ loggedOut: true }>> {
@@ -203,38 +201,6 @@ export class AuthService {
       });
     }
     return rpcFail('INVALID_CREDENTIALS', INVALID_CREDENTIALS);
-  }
-
-  private async startSession(user: UserRecord): Promise<AuthSession> {
-    return {
-      user: toPublicUser(user),
-      ...(await this.issueTokens(user, randomUUID())),
-    };
-  }
-
-  private async issueTokens(
-    user: UserRecord,
-    familyId: string,
-  ): Promise<TokenPair> {
-    const access = await this.tokens.signAccessToken({
-      sub: user.id,
-      email: user.email,
-      role: user.role,
-    });
-    const refresh = this.tokens.newRefreshToken();
-    await this.refreshTokens.create({
-      userId: user.id,
-      tokenHash: refresh.hash,
-      familyId,
-      expiresAt: new Date(
-        this.clock.now().getTime() + SECURITY_POLICY.REFRESH_TOKEN_TTL_MS,
-      ),
-    });
-    return {
-      accessToken: access.token,
-      expiresIn: access.expiresIn,
-      refreshToken: refresh.token,
-    };
   }
 
   private getDummyHash(): Promise<string> {

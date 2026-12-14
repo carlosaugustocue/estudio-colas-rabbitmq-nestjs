@@ -1,13 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { ORDER_EVENTS, type OrderEventPayload } from '@bookstore/contracts';
 import {
+  ACCOUNT_PATHS,
+  emailVerification,
   formatMoney,
+  passwordChanged,
+  passwordReset,
   orderRef,
   orderUpdate,
   refundFailed,
   stockLow,
   welcome,
 } from './content.js';
+
+const APP = 'https://libreria.example';
+const TOKEN = 'A'.repeat(43);
+const LINK = { token: TOKEN, expiresAt: '2026-12-14T23:30:00.000Z' };
+const ACCOUNT = {
+  userId: '00000000-0000-4000-8000-0000000000c1',
+  email: 'lectora@libros.co',
+  fullName: 'Ana',
+};
 
 const ORDER_ID = '1a2b3c4d-0000-4000-8000-000000000001';
 const CUSTOMER = '00000000-0000-4000-8000-0000000000c1';
@@ -30,11 +43,14 @@ describe('contenido de los avisos', () => {
   });
 
   it('bienvenida: aviso al usuario y correo con su nombre', () => {
-    const content = welcome({
-      userId: CUSTOMER,
-      email: 'lectora@libros.co',
-      fullName: 'Ana <script>',
-    });
+    const content = welcome(
+      {
+        userId: CUSTOMER,
+        email: 'lectora@libros.co',
+        fullName: 'Ana <script>',
+      },
+      APP,
+    );
     expect(content.recipient).toEqual({ userId: CUSTOMER });
     // El nombre va tal cual: el adaptador de correo lo escapa al maquetar.
     expect(content.email?.heading).toBe('Hola, Ana <script>');
@@ -117,3 +133,35 @@ describe('contenido de los avisos', () => {
     expect(content.body).toContain('gateway_down');
   });
 });
+
+describe('correos de cuenta', () => {
+  it('la bienvenida trae el botón para confirmar el email; la bandeja no guarda el enlace', () => {
+    const content = welcome({ ...ACCOUNT, verification: LINK }, APP);
+    expect(content.email?.action).toEqual({
+      label: 'Confirmar mi email',
+      url: `${APP}${ACCOUNT_PATHS.VERIFY_EMAIL}?token=${TOKEN}`,
+    });
+    expect(content.body).not.toContain(TOKEN);
+    expect(JSON.stringify(content.data)).not.toContain(TOKEN);
+  });
+
+  it('restablecer: enlace de un solo uso, con la hora en que vence (hora de Colombia)', () => {
+    const content = passwordReset({ ...ACCOUNT, link: LINK }, APP);
+    expect(content.type).toBe('PASSWORD_RESET');
+    expect(content.email?.action?.url).toBe(
+      `${APP}${ACCOUNT_PATHS.RESET_PASSWORD}?token=${TOKEN}`,
+    );
+    expect(content.email?.paragraphs[0]).toContain('14 de diciembre');
+    expect(content.body).not.toContain(TOKEN);
+  });
+
+  it('reenviar la confirmación y avisar del cambio de contraseña', () => {
+    expect(emailVerification({ ...ACCOUNT, link: LINK }, APP).type).toBe(
+      'EMAIL_VERIFICATION',
+    );
+    const changed = passwordChanged({ ...ACCOUNT, via: 'RESET' });
+    expect(changed.email?.paragraphs[0]).toContain('con el enlace');
+    expect(changed.email?.action).toBeUndefined();
+  });
+});
+

@@ -61,4 +61,13 @@ export class DrizzleRefreshTokensRepository implements RefreshTokenRepository {
         ),
       );
   }
+
+  async revokeAllForUser(userId: string, at: Date): Promise<void> {
+    await this.db
+      .update(refreshTokens)
+      .set({ revokedAt: at })
+      .where(
+        and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)),
+      );
+  }
 }

@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import type { AccessTokenClaims, Role } from '@bookstore/contracts';
+import type {
+  AccessTokenClaims,
+  AccountLink,
+  Role,
+} from '@bookstore/contracts';
 import {
   EmailTakenError,
+  type AccountTokenPurpose,
+  type AccountTokensRepository,
   type AuthEventsPublisher,
   type Clock,
   type NewUser,
@@ -30,6 +36,7 @@ export class InMemoryUsers implements UsersRepository {
       id: randomUUID(),
       failedLoginAttempts: 0,
       lockedUntil: null,
+      emailVerifiedAt: user.emailVerifiedAt ?? null,
       createdAt: new Date('2026-01-01T00:00:00Z'),
     };
     this.rows.set(row.id, row);
@@ -47,6 +54,21 @@ export class InMemoryUsers implements UsersRepository {
   async updateRole(id: string, role: Role): Promise<void> {
     const row = this.rows.get(id);
     if (row) this.rows.set(id, { ...row, role });
+  }
+  async markEmailVerified(id: string, at: Date): Promise<void> {
+    const row = this.rows.get(id);
+    if (row && !row.emailVerifiedAt)
+      this.rows.set(id, { ...row, emailVerifiedAt: at });
+  }
+  async updatePassword(id: string, passwordHash: string): Promise<void> {
+    const row = this.rows.get(id);
+    if (row)
+      this.rows.set(id, {
+        ...row,
+        passwordHash,
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      });
   }
   async countByRole(role: Role): Promise<number> {
     return [...this.rows.values()].filter((u) => u.role === role).length;
@@ -82,6 +104,72 @@ export class InMemoryRefreshTokens implements RefreshTokenRepository {
         this.rows.set(id, { ...row, revokedAt: at });
     }
   }
+  async revokeAllForUser(userId: string, at: Date): Promise<void> {
+    for (const [id, row] of this.rows) {
+      if (row.userId === userId && !row.revokedAt)
+        this.rows.set(id, { ...row, revokedAt: at });
+    }
+  }
+}
+
+interface AccountTokenRow {
+  userId: string;
+  purpose: AccountTokenPurpose;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+export class InMemoryAccountTokens implements AccountTokensRepository {
+  readonly rows: AccountTokenRow[] = [];
+
+  async issue(t: {
+    userId: string;
+    purpose: AccountTokenPurpose;
+    tokenHash: string;
+    expiresAt: Date;
+    now: Date;
+  }): Promise<void> {
+    for (const [i, row] of this.rows.entries()) {
+      if (row.userId === t.userId && row.purpose === t.purpose && !row.usedAt)
+        this.rows[i] = { ...row, usedAt: t.now };
+    }
+    this.rows.push({
+      userId: t.userId,
+      purpose: t.purpose,
+      tokenHash: t.tokenHash,
+      expiresAt: t.expiresAt,
+      usedAt: null,
+      createdAt: t.now,
+    });
+  }
+  async consume(
+    tokenHash: string,
+    purpose: AccountTokenPurpose,
+    now: Date,
+  ): Promise<string | null> {
+    const i = this.rows.findIndex(
+      (r) =>
+        r.tokenHash === tokenHash &&
+        r.purpose === purpose &&
+        !r.usedAt &&
+        r.expiresAt > now,
+    );
+    if (i < 0) return null;
+    this.rows[i] = { ...this.rows[i], usedAt: now };
+    return this.rows[i].userId;
+  }
+  async countIssuedSince(
+    userId: string,
+    purpose: AccountTokenPurpose,
+    since: Date,
+  ): Promise<number> {
+    return this.rows.filter(
+      (r) =>
+        r.userId === userId && r.purpose === purpose && r.createdAt >= since,
+    ).length;
+  }
 }
 
 /** "Hash" reversible y obvio: suficiente para probar la lógica, nunca para producción. */
@@ -101,7 +189,11 @@ export class FakeTokens implements TokenIssuer {
   async signAccessToken(
     claims: AccessTokenClaims,
   ): Promise<{ token: string; expiresIn: number }> {
-    return { token: `access:${claims.sub}:${claims.role}`, expiresIn: 900 };
+    const verified = claims.emailVerified ? 'verified' : 'unverified';
+    return {
+      token: `access:${claims.sub}:${claims.role}:${verified}`,
+      expiresIn: 900,
+    };
   }
   newRefreshToken(): { token: string; hash: string } {
     this.counter += 1;
@@ -116,8 +208,30 @@ export class FakeTokens implements TokenIssuer {
 export class RecordingEvents implements AuthEventsPublisher {
   readonly registered: string[] = [];
   readonly roleChanges: { userId: string; newRole: Role }[] = [];
-  async userRegistered(user: UserRecord): Promise<void> {
+  /** Enlaces anunciados (en claro, como los recibiría el correo). */
+  readonly links: {
+    purpose: AccountTokenPurpose;
+    userId: string;
+    link: AccountLink;
+  }[] = [];
+  readonly passwordChanges: { userId: string; via: 'RESET' | 'CHANGE' }[] =
+    [];
+  async userRegistered(user: UserRecord, link: AccountLink): Promise<void> {
     this.registered.push(user.id);
+    this.links.push({ purpose: 'VERIFY_EMAIL', userId: user.id, link });
+  }
+  async accountLinkRequested(
+    purpose: AccountTokenPurpose,
+    user: UserRecord,
+    link: AccountLink,
+  ): Promise<void> {
+    this.links.push({ purpose, userId: user.id, link });
+  }
+  async passwordChanged(
+    user: UserRecord,
+    via: 'RESET' | 'CHANGE',
+  ): Promise<void> {
+    this.passwordChanges.push({ userId: user.id, via });
   }
   async roleChanged(change: { userId: string; newRole: Role }): Promise<void> {
     this.roleChanges.push({ userId: change.userId, newRole: change.newRole });

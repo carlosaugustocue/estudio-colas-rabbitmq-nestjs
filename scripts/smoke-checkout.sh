@@ -18,6 +18,7 @@ GATEWAY="${PAYMENT_GATEWAY_URL}"
 RUN="$(date +%s)"
 PASS='Lector2026xY'
 FAILS=0
+. scripts/lib/confirm-email.sh
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
@@ -116,11 +117,11 @@ check "login del admin" 200 -X POST -H 'content-type: application/json' "$API/au
 ADMIN=$(echo "$BODY" | json "d['accessToken']")
 check "registro de una clienta" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"lectora.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Lectora\"}"
-CUSTOMER=$(echo "$BODY" | json "d['accessToken']")
+CUSTOMER=$(confirmed_token "lectora.$RUN@libros.co" "$PASS")
 ADDRESS=$(new_address "$CUSTOMER")
 check "registro de otro cliente" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"otro.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Otro\"}"
-OTHER=$(echo "$BODY" | json "d['accessToken']")
+OTHER=$(confirmed_token "otro.$RUN@libros.co" "$PASS")
 
 BOOK=$(create_book "El amor en los tiempos de la cola $RUN" 4500000 5)
 SCARCE=$(create_book "Edición limitada $RUN" 9900000 1)

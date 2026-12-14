@@ -9,6 +9,11 @@ export const AUTH_RPC = {
   LOGOUT: 'auth.logout',
   GET_USER: 'auth.get-user',
   CHANGE_ROLE: 'auth.change-role',
+  VERIFY_EMAIL: 'auth.verify-email',
+  RESEND_VERIFICATION: 'auth.resend-verification',
+  REQUEST_PASSWORD_RESET: 'auth.request-password-reset',
+  RESET_PASSWORD: 'auth.reset-password',
+  CHANGE_PASSWORD: 'auth.change-password',
 } as const;
 
 const email = z
@@ -49,7 +54,34 @@ export const changeRoleRequestSchema = z.object({
   role: z.enum(ROLES),
 });
 
+/** Código de un enlace de cuenta (verificar email, restablecer contraseña): 32 bytes en base64url. */
+export const accountTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+
+export const verifyEmailRequestSchema = z.object({ token: accountTokenSchema });
+
+export const resendVerificationRequestSchema = z.object({ actorId: z.uuid() });
+
+export const requestPasswordResetSchema = z.object({ email });
+
+export const resetPasswordRequestSchema = z.object({
+  token: accountTokenSchema,
+  newPassword: passwordSchema,
+});
+
+export const changePasswordRequestSchema = z.object({
+  actorId: z.uuid(),
+  currentPassword: z.string().min(1).max(128),
+  newPassword: passwordSchema,
+});
+
 export type RegisterRequest = z.infer<typeof registerRequestSchema>;
+export type VerifyEmailRequest = z.infer<typeof verifyEmailRequestSchema>;
+export type ResendVerificationRequest = z.infer<
+  typeof resendVerificationRequestSchema
+>;
+export type RequestPasswordReset = z.infer<typeof requestPasswordResetSchema>;
+export type ResetPasswordRequest = z.infer<typeof resetPasswordRequestSchema>;
+export type ChangePasswordRequest = z.infer<typeof changePasswordRequestSchema>;
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
 export type RefreshRequest = z.infer<typeof refreshRequestSchema>;
 export type GetUserRequest = z.infer<typeof getUserRequestSchema>;
@@ -60,6 +92,7 @@ export interface PublicUser {
   email: string;
   fullName: string;
   role: Role;
+  emailVerified: boolean;
   createdAt: string;
 }
 

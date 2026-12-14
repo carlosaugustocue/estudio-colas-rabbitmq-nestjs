@@ -27,7 +27,11 @@ export class JoseTokenIssuer implements TokenIssuer {
     claims: AccessTokenClaims,
   ): Promise<{ token: string; expiresIn: number }> {
     const { ttlSeconds, keyId } = this.options;
-    const token = await new SignJWT({ email: claims.email, role: claims.role })
+    const token = await new SignJWT({
+      email: claims.email,
+      role: claims.role,
+      emailVerified: claims.emailVerified,
+    })
       .setProtectedHeader({ alg: ALG, kid: keyId })
       .setSubject(claims.sub)
       .setIssuer(JWT_ISSUER)

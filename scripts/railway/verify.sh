@@ -14,6 +14,8 @@ API="${1%/}/api"
 SIMULATOR="${2%/}"
 MAILPIT="${3%/}/api/v1"
 set -a; . ./.env.railway; set +a
+MAILPIT_AUTH="$MAILPIT_UI_USER:$MAILPIT_UI_PASSWORD"
+. scripts/lib/confirm-email.sh
 
 RUN="$(date +%s)"
 PASS='Lector2026xY'
@@ -60,6 +62,11 @@ EMAIL="verifica.$RUN@libros.co"
 check "registro de una clienta" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\",\"fullName\":\"Clienta de verificación\"}"
 CUSTOMER=$(echo "$BODY" | json "d['accessToken']")
+check "sin confirmar el email no se compra" 403 -X POST -H "authorization: Bearer $CUSTOMER" \
+  -H 'content-type: application/json' "$API/orders/checkout" \
+  -d "{\"payment\":{\"token\":\"tok_abcdefghijklmnop1234\"},\"addressId\":\"$(python3 -c 'import uuid;print(uuid.uuid4())')\"}"
+CUSTOMER=$(confirmed_token "$EMAIL" "$PASS")
+[[ -n "$CUSTOMER" ]] && ok "confirma el email con el enlace del correo de bienvenida" || fail "no se pudo confirmar el email"
 check "un cliente no puede crear libros" 403 -X POST -H "authorization: Bearer $CUSTOMER" \
   -H 'content-type: application/json' "$API/books" -d '{}'
 

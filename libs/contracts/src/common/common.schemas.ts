@@ -9,6 +9,11 @@ import { ROLES } from '../auth/roles.js';
 export const actorSchema = z.object({
   id: z.uuid(),
   role: z.enum(ROLES),
+  /**
+   * Opcional: lo manda el gateway desde el token. Si dice true, el interceptor
+   * de identidad exige que el token firmado también lo diga.
+   */
+  emailVerified: z.boolean().optional(),
 });
 
 export type Actor = z.infer<typeof actorSchema>;

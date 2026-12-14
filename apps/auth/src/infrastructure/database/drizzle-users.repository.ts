@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq, isNull } from 'drizzle-orm';
 import { isUniqueViolation, TransactionContext } from '@bookstore/common';
 import type { Role } from '@bookstore/contracts';
 import {
@@ -57,6 +57,20 @@ export class DrizzleUsersRepository implements UsersRepository {
 
   async updateRole(id: string, role: Role): Promise<void> {
     await this.db.update(users).set({ role }).where(eq(users.id, id));
+  }
+
+  async markEmailVerified(id: string, at: Date): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ emailVerifiedAt: at })
+      .where(and(eq(users.id, id), isNull(users.emailVerifiedAt)));
+  }
+
+  async updatePassword(id: string, passwordHash: string): Promise<void> {
+    await this.db
+      .update(users)
+      .set({ passwordHash, failedLoginAttempts: 0, lockedUntil: null })
+      .where(eq(users.id, id));
   }
 
   async countByRole(role: Role): Promise<number> {

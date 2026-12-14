@@ -29,6 +29,18 @@ export const renderEmail = (email: EmailDraft): SafeHtml =>
                 ${email.heading}
               </h1>
               ${email.paragraphs.map((p) => html`<p style="margin:0 0 12px;font-size:16px;line-height:1.5">${p}</p>`)}
+              ${email.action
+                ? html`<p style="margin:24px 0 12px">
+                      <a
+                        href="${email.action.url}"
+                        style="display:inline-block;padding:12px 22px;background:#8a3b12;color:#fffdf8;text-decoration:none;font-size:16px"
+                        >${email.action.label}</a
+                      >
+                    </p>
+                    <p style="margin:0;font-size:13px;color:#7a6a55;word-break:break-all">
+                      Si el botón no funciona, copia este enlace: ${email.action.url}
+                    </p>`
+                : ''}
             </td>
           </tr>
           <tr>

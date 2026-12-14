@@ -23,6 +23,7 @@ GATEWAY="${PAYMENT_GATEWAY_URL}"
 RUN="$(date +%s)"
 PASS='Lector2026xY'
 FAILS=0
+. scripts/lib/confirm-email.sh
 CATEGORY="promo-$RUN"
 WELCOME="BIEN$RUN"
 LAST="ULTIMO$RUN"
@@ -133,10 +134,10 @@ check "login del admin" 200 -X POST -H 'content-type: application/json' "$API/au
 ADMIN=$(echo "$BODY" | json "d['accessToken']")
 check "registro de la clienta A" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"promo.a.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Clienta A\"}"
-A=$(echo "$BODY" | json "d['accessToken']")
+A=$(confirmed_token "promo.a.$RUN@libros.co" "$PASS")
 check "registro del cliente B" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"promo.b.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Cliente B\"}"
-B=$(echo "$BODY" | json "d['accessToken']")
+B=$(confirmed_token "promo.b.$RUN@libros.co" "$PASS")
 
 NOVEL=$(create_book "La promoción del amor $RUN" 5000000 "$CATEGORY")
 OTHER=$(create_book "Tres por dos $RUN" 3000000 "otros-$RUN")

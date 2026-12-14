@@ -10,9 +10,9 @@ import {
   RecordingMessenger,
 } from './testing/fakes.js';
 
-const customer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
-const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
-const admin: Actor = { id: randomUUID(), role: 'ADMIN' };
+const customer: Actor = { id: randomUUID(), role: 'CUSTOMER', emailVerified: true };
+const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER', emailVerified: true };
+const admin: Actor = { id: randomUUID(), role: 'ADMIN', emailVerified: true };
 const TOKEN = 'tok_abcdefghijklmnop1234';
 const EMAIL = 'lectora@libros.co';
 /** Cada cliente de prueba tiene guardada una dirección con este id (ver setup). */

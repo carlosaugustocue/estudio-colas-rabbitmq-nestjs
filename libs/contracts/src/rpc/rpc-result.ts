@@ -9,6 +9,11 @@ export const RPC_ERROR_CODES = [
   'ACCOUNT_LOCKED',
   'EMAIL_TAKEN',
   'INVALID_REFRESH_TOKEN',
+  /** Enlace de cuenta (verificar email, restablecer contraseña) inválido, usado o vencido. */
+  'INVALID_LINK',
+  /** Hace falta confirmar el email (por ejemplo, para comprar). */
+  'EMAIL_NOT_VERIFIED',
+  'TOO_MANY_REQUESTS',
   'NOT_FOUND',
   'FORBIDDEN',
   /** Choque con el estado actual: ISBN repetido, versión desactualizada… */

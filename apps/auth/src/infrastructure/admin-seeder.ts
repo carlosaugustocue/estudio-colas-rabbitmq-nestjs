@@ -44,6 +44,8 @@ export class AdminSeeder implements OnApplicationBootstrap {
         this.config.getOrThrow<string>('AUTH_BOOTSTRAP_ADMIN_PASSWORD'),
       ),
       role: 'ADMIN',
+      // Lo crea el propio sistema con un email de configuración: nace verificado.
+      emailVerifiedAt: new Date(),
     });
     this.logger.log({ msg: 'Administrador inicial creado', email });
   }

@@ -38,7 +38,13 @@ describe('JwtVerifier', () => {
   it('acepta un token válido y devuelve los claims', async () => {
     const claims = await verifier.verify(await sign(trusted.privateKey));
 
-    expect(claims).toEqual({ sub, email: 'ana@libros.co', role: 'CUSTOMER' });
+    // Un token sin la marca (emitido antes de existir) cuenta como no verificado.
+    expect(claims).toEqual({
+      sub,
+      email: 'ana@libros.co',
+      role: 'CUSTOMER',
+      emailVerified: false,
+    });
   });
 
   it('rechaza un token firmado con otra llave (falsificado)', async () => {

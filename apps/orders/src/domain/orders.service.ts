@@ -217,6 +217,14 @@ export class OrdersService {
     req: CheckoutRequest,
     correlationId?: string,
   ): Promise<RpcResult<Order>> {
+    // El gateway lo toma del token y el interceptor de identidad comprueba
+    // que el token firmado lo respalde: nadie se lo salta diciéndolo.
+    if (req.actor.emailVerified !== true) {
+      return rpcFail(
+        'EMAIL_NOT_VERIFIED',
+        'Confirma tu email antes de comprar: te enviamos un enlace al registrarte',
+      );
+    }
     const items = await this.orders.getCart(req.actor.id);
     if (items.length === 0) {
       return rpcFail('CONFLICT', 'El carrito está vacío');

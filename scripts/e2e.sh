@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-ALL_SCRIPTS=(auth catalog checkout failures promotions notifications shipping identity ratelimit)
+ALL_SCRIPTS=(auth account catalog checkout failures promotions notifications shipping identity ratelimit)
 SCRIPTS=("${@:-${ALL_SCRIPTS[@]}}")
 # Registro y login admiten 5 peticiones por minuto por IP, y todas las pruebas
 # salen de la misma: entre script y script se espera a que se vacíe la ventana.

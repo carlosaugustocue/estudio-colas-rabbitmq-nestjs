@@ -23,6 +23,7 @@ GATEWAY="${PAYMENT_GATEWAY_URL}"
 RUN="$(date +%s)"
 PASS='Lector2026xY'
 FAILS=0
+. scripts/lib/confirm-email.sh
 WORK="$(mktemp -d)"
 LISTENERS=()
 
@@ -137,6 +138,8 @@ else
 fi
 welcome_listed() { [[ $(notifications_of "$A" | json "d['items'][0]['type']") == WELCOME ]]; }
 wait_for 10 "aviso WELCOME en la bandeja" welcome_listed
+A=$(confirmed_token "$EMAIL_A" "$PASS")
+ok "la clienta A confirma su email con el enlace del correo de bienvenida"
 
 echo "WebSocket: autenticación"
 node scripts/push-listen.mjs "" 15 > "$WORK/anon.log" 2>&1 &
@@ -149,7 +152,8 @@ wait_for 13 "sin enviar token en 10 s → cierre 4401" closed_with anon 4401
 
 echo "Preparación"
 ADMIN=$(login "$AUTH_BOOTSTRAP_ADMIN_EMAIL" "$AUTH_BOOTSTRAP_ADMIN_PASSWORD")
-B=$(register "$EMAIL_B" "Beto")
+register "$EMAIL_B" "Beto" >/dev/null
+B=$(confirmed_token "$EMAIL_B" "$PASS")
 WH_TOKEN=$(register "$EMAIL_WH" "Bodega")
 WH_ID=$(curl -s -H "authorization: Bearer $WH_TOKEN" "$API/auth/me" | json "d['id']")
 curl -s -X PATCH -H "authorization: Bearer $ADMIN" -H 'content-type: application/json' \

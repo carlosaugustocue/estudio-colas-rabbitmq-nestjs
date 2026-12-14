@@ -547,7 +547,7 @@ Lo que no documenta todavía: las formas de las respuestas (los handlers devuelv
 
 ## 21. Fase 7: pruebas de punta a punta en CI
 
-Los scripts `smoke-*.sh` (login y roles, catálogo, compra, fallos de pago, promociones, notificaciones, envíos, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
+Los scripts `smoke-*.sh` (login y roles, cuenta, catálogo, compra, fallos de pago, promociones, notificaciones, envíos, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
 
 **`scripts/e2e.sh`** es lo mismo en local y en CI:
 1. Crea `.env` y las llaves JWT si no existen (en CI siempre: secretos de un solo uso que mueren con el runner).
@@ -588,4 +588,28 @@ CONFIRMED → PREPARING → SHIPPED (transportadora + guía) → DELIVERED
 **Un fallo que apareció al añadir estados.** Antes, un `payment.succeeded` repetido para un pedido que ya no estaba en `PAYMENT_PENDING` se trataba como "pago tardío" y se devolvía el dinero. Con los estados nuevos, una entrega repetida del evento sobre un pedido ya despachado habría devuelto el pago de un pedido válido. Ahora, si el pedido ya está pagado (`CONFIRMED`, `PREPARING`, `SHIPPED`, `DELIVERED`), el evento repetido se ignora.
 
 **Prueba:** `./scripts/smoke-shipping.sh`, también dentro de `scripts/e2e.sh` y de CI.
+
+## 23. Fase 8: cuenta (confirmar email y contraseñas)
+
+**Enlaces de un solo uso.** Confirmar el email y restablecer la contraseña usan un código aleatorio de 256 bits que llega por correo. `auth` guarda solo su hash SHA-256 en `account_tokens`, como hace con los refresh tokens. El código se marca usado con un `UPDATE` condicional (dos usos a la vez: gana uno), vence (24 h para confirmar, 30 min para restablecer) y pedir uno nuevo invalida los anteriores del mismo tipo.
+
+**Quién envía el correo.** `auth` nunca envía correos: publica el evento por el Outbox (`user.registered` con el enlace de confirmación, `user.email-verification-requested`, `user.password-reset-requested`, `user.password-changed`) y `notifications` arma el correo. El código viaja en el evento porque el correo lo necesita, pero **la bandeja de avisos guarda un texto genérico, nunca el enlace**, y el logger censura cualquier campo `token`. Los enlaces apuntan a `APP_PUBLIC_URL` (la tienda web de la fase 9).
+
+**Comprar exige el email confirmado.**
+- El access token lleva la marca `emailVerified`, firmada por `auth`.
+- El gateway la pone en el `actor` de cada petición, y el interceptor de identidad de cada servicio exige que, si el actor dice `emailVerified: true`, el token firmado también lo diga.
+- `orders` rechaza el checkout con `EMAIL_NOT_VERIFIED` (403) si no está confirmado.
+- Tras confirmar, hace falta un token nuevo (refresh o login), porque el anterior sigue diciendo "no verificado" hasta que vence (15 min).
+- La migración marcó como confirmadas las cuentas que ya existían, y el admin inicial nace confirmado.
+
+**Restablecer la contraseña.**
+- `POST /api/auth/password-reset` responde **siempre 202 con el mismo cuerpo**, exista o no la cuenta: la respuesta no revela qué emails están registrados.
+- Máximo 3 correos de cada tipo por usuario y hora (además del límite de 5 peticiones por minuto por IP del gateway). Pasado el límite se sigue respondiendo igual, sin enviar más correos.
+- Al restablecerla se cierran **todas** las sesiones (refresh tokens), se quita el bloqueo por intentos fallidos y la cuenta queda confirmada, porque quien abrió el enlace demostró que el buzón es suyo.
+
+**Cambiar la contraseña** (`POST /api/auth/password`): pide la actual, cierra las demás sesiones y devuelve una nueva para quien hizo el cambio. Los dos caminos envían el correo "Tu contraseña cambió", para que el dueño se entere si no fue él.
+
+**Límite conocido:** un access token ya emitido sigue valiendo hasta que vence (15 min) aunque se cambie la contraseña; lo que se corta al instante son los refresh tokens.
+
+**Prueba:** `./scripts/smoke-account.sh`, que saca los enlaces de los correos en Mailpit, como haría una persona. Los demás scripts confirman el email de sus clientes con `scripts/lib/confirm-email.sh` antes de comprar.
 

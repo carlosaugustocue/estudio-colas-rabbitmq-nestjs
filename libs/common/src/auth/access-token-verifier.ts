@@ -11,6 +11,8 @@ const claimsSchema = z.object({
   sub: z.uuid(),
   email: z.email(),
   role: z.enum(ROLES),
+  /** Los tokens anteriores a este campo cuentan como no verificados (duran 15 min). */
+  emailVerified: z.boolean().default(false),
 });
 
 /**

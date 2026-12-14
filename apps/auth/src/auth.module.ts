@@ -10,11 +10,14 @@ import {
 } from '@bookstore/common';
 import { MessagingModule, OutboxMessagingModule } from '@bookstore/messaging';
 import { authEnvSchema } from './config/auth.env.js';
+import { AccountService } from './domain/account.service.js';
 import { AuthService } from './domain/auth.service.js';
+import { SessionService } from './domain/session.service.js';
 import { AUTH_PORTS, type Clock } from './domain/ports.js';
 import { AdminSeeder } from './infrastructure/admin-seeder.js';
 import { Argon2PasswordHasher } from './infrastructure/crypto/argon2-password-hasher.js';
 import { JoseTokenIssuer } from './infrastructure/crypto/jose-token-issuer.js';
+import { DrizzleAccountTokensRepository } from './infrastructure/database/drizzle-account-tokens.repository.js';
 import { DrizzleRefreshTokensRepository } from './infrastructure/database/drizzle-refresh-tokens.repository.js';
 import { DrizzleUsersRepository } from './infrastructure/database/drizzle-users.repository.js';
 import { AuthRpcHandlers } from './infrastructure/messaging/auth-rpc.handlers.js';
@@ -39,12 +42,18 @@ const systemClock: Clock = { now: () => new Date() };
   controllers: [ServiceHealthController],
   providers: [
     AuthService,
+    AccountService,
+    SessionService,
     AuthRpcHandlers,
     AdminSeeder,
     { provide: AUTH_PORTS.USERS, useClass: DrizzleUsersRepository },
     {
       provide: AUTH_PORTS.REFRESH_TOKENS,
       useClass: DrizzleRefreshTokensRepository,
+    },
+    {
+      provide: AUTH_PORTS.ACCOUNT_TOKENS,
+      useClass: DrizzleAccountTokensRepository,
     },
     { provide: AUTH_PORTS.HASHER, useClass: Argon2PasswordHasher },
     { provide: AUTH_PORTS.EVENTS, useClass: RabbitAuthEventsPublisher },

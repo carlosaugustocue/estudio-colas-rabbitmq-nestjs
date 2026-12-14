@@ -1,4 +1,8 @@
-import type { AccessTokenClaims, Role } from '@bookstore/contracts';
+import type {
+  AccessTokenClaims,
+  AccountLink,
+  Role,
+} from '@bookstore/contracts';
 
 export interface UserRecord {
   id: string;
@@ -8,6 +12,7 @@ export interface UserRecord {
   role: Role;
   failedLoginAttempts: number;
   lockedUntil: Date | null;
+  emailVerifiedAt: Date | null;
   createdAt: Date;
 }
 
@@ -16,6 +21,8 @@ export interface NewUser {
   fullName: string;
   passwordHash: string;
   role: Role;
+  /** El admin inicial nace verificado; los clientes, no. */
+  emailVerifiedAt?: Date | null;
 }
 
 export class EmailTakenError extends Error {
@@ -36,6 +43,10 @@ export interface UsersRepository {
     lockedUntil: Date | null,
   ): Promise<void>;
   updateRole(id: string, role: Role): Promise<void>;
+  /** Solo si aún no lo estaba. */
+  markEmailVerified(id: string, at: Date): Promise<void>;
+  /** Cambia el hash y quita el bloqueo por intentos fallidos. */
+  updatePassword(id: string, passwordHash: string): Promise<void>;
   countByRole(role: Role): Promise<number>;
 }
 
@@ -58,6 +69,36 @@ export interface RefreshTokenRepository {
   /** Revoca solo si sigue activo. Devuelve false si otro proceso ya lo usó: es una reutilización. */
   revokeIfActive(id: string, at: Date): Promise<boolean>;
   revokeFamily(familyId: string, at: Date): Promise<void>;
+  /** Cierra todas las sesiones del usuario (al cambiar o restablecer la contraseña). */
+  revokeAllForUser(userId: string, at: Date): Promise<void>;
+}
+
+export type AccountTokenPurpose = 'VERIFY_EMAIL' | 'RESET_PASSWORD';
+
+export interface AccountTokensRepository {
+  /** Guarda el nuevo código e invalida los anteriores sin usar del mismo propósito. */
+  issue(token: {
+    userId: string;
+    purpose: AccountTokenPurpose;
+    tokenHash: string;
+    expiresAt: Date;
+    now: Date;
+  }): Promise<void>;
+  /**
+   * Lo marca usado y devuelve su usuario, solo si existe, es de ese propósito,
+   * no venció y nadie lo usó antes (UPDATE condicional: dos usos a la vez, uno gana).
+   */
+  consume(
+    tokenHash: string,
+    purpose: AccountTokenPurpose,
+    now: Date,
+  ): Promise<string | null>;
+  /** Cuántos se emitieron desde `since` (límite de correos por usuario). */
+  countIssuedSince(
+    userId: string,
+    purpose: AccountTokenPurpose,
+    since: Date,
+  ): Promise<number>;
 }
 
 export interface PasswordHasher {
@@ -75,7 +116,22 @@ export interface TokenIssuer {
 }
 
 export interface AuthEventsPublisher {
-  userRegistered(user: UserRecord, correlationId?: string): Promise<void>;
+  userRegistered(
+    user: UserRecord,
+    verification: AccountLink,
+    correlationId?: string,
+  ): Promise<void>;
+  accountLinkRequested(
+    purpose: AccountTokenPurpose,
+    user: UserRecord,
+    link: AccountLink,
+    correlationId?: string,
+  ): Promise<void>;
+  passwordChanged(
+    user: UserRecord,
+    via: 'RESET' | 'CHANGE',
+    correlationId?: string,
+  ): Promise<void>;
   roleChanged(
     change: {
       userId: string;
@@ -94,6 +150,7 @@ export interface Clock {
 export const AUTH_PORTS = {
   USERS: Symbol('UsersRepository'),
   REFRESH_TOKENS: Symbol('RefreshTokenRepository'),
+  ACCOUNT_TOKENS: Symbol('AccountTokensRepository'),
   HASHER: Symbol('PasswordHasher'),
   TOKENS: Symbol('TokenIssuer'),
   EVENTS: Symbol('AuthEventsPublisher'),

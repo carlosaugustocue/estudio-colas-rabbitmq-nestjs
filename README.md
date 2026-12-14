@@ -18,7 +18,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
 | 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI ✅ | ✅ |
-| 8 | Envíos y despacho ✅ · cuenta (recuperar contraseña, verificar email) · portadas | en curso |
+| 8 | Envíos y despacho ✅ · cuenta (confirmar email, recuperar y cambiar contraseña) ✅ · portadas | en curso |
 
 ## Requisitos
 
@@ -292,7 +292,7 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
 | `pnpm test:e2e` | Tests e2e de Vitest contra la infraestructura de desarrollo |
-| `pnpm e2e:stack` | Sistema completo en contenedores y los 9 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
+| `pnpm e2e:stack` | Sistema completo en contenedores y los 10 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
 | `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
 | `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
@@ -371,6 +371,14 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Correos sin inyección de HTML**: cada valor (por ejemplo, el nombre del usuario) se escapa al maquetar el correo.
 - **Límites**: mensajes del WebSocket de máximo 8 KiB y 5 conexiones por usuario.
 - **SMTP con TLS en producción** (`SMTP_STARTTLS=required`); credenciales solo por variables de entorno.
+
+## Cuenta (fase 8)
+
+- **Confirmar el email:** el correo de bienvenida trae el enlace; `POST /api/auth/verify-email` con el código. `POST /api/auth/verify-email/resend` manda otro. **Sin confirmar no se compra** (403).
+- **Olvidé mi contraseña:** `POST /api/auth/password-reset` (responde 202 siempre) y `POST /api/auth/password-reset/confirm` con el código del correo y la contraseña nueva. Cierra todas las sesiones.
+- **Cambiar la contraseña:** `POST /api/auth/password` con la actual y la nueva.
+
+`./scripts/smoke-account.sh` lo prueba de punta a punta sacando los enlaces de los correos en Mailpit.
 
 ## Envíos (fase 8)
 

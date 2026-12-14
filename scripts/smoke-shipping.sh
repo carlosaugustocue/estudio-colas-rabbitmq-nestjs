@@ -21,6 +21,7 @@ GATEWAY="${PAYMENT_GATEWAY_URL}"
 RUN="$(date +%s)"
 PASS='Lector2026xY'
 FAILS=0
+. scripts/lib/confirm-email.sh
 EMAIL_C="envios.$RUN@libros.co"
 EMAIL_WH="bodega.envios.$RUN@libros.co"
 PRICE=4500000
@@ -117,7 +118,8 @@ inbox_has() { # inbox_has <tipo>
 
 echo "Preparación"
 ADMIN=$(login "$AUTH_BOOTSTRAP_ADMIN_EMAIL" "$AUTH_BOOTSTRAP_ADMIN_PASSWORD")
-C=$(register "$EMAIL_C" "Clara")
+register "$EMAIL_C" "Clara" >/dev/null
+C=$(confirmed_token "$EMAIL_C" "$PASS")
 WH_TOKEN=$(register "$EMAIL_WH" "Bodega")
 WH_ID=$(curl -s -H "authorization: Bearer $WH_TOKEN" "$API/auth/me" | json "d['id']")
 curl -s -X PATCH -H "authorization: Bearer $ADMIN" -H 'content-type: application/json' \

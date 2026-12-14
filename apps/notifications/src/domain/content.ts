@@ -1,5 +1,8 @@
 import {
   ORDER_EVENTS,
+  type AccountLink,
+  type AccountLinkRequestedPayload,
+  type PasswordChangedPayload,
   type OrderEventPayload,
   type PaymentRefundFailedPayload,
   type StockLowPayload,
@@ -21,10 +24,45 @@ export const formatMoney = (cents: number, currency: string): string =>
     maximumFractionDigits: 0,
   }).format(cents / 100);
 
-export const welcome = (user: UserRegisteredPayload): NotificationContent => ({
+/** Rutas de la tienda que abren los enlaces de los correos de cuenta. */
+export const ACCOUNT_PATHS = {
+  VERIFY_EMAIL: '/cuenta/verificar-email',
+  RESET_PASSWORD: '/cuenta/restablecer-contrasena',
+} as const;
+
+export const accountUrl = (
+  appUrl: string,
+  path: string,
+  token: string,
+): string => {
+  const url = new URL(path, appUrl);
+  url.searchParams.set('token', token);
+  return url.toString();
+};
+
+/** "13 de diciembre, 6:30 p. m." en hora de Colombia. */
+export const formatDeadline = (iso: string): string =>
+  new Intl.DateTimeFormat('es-CO', {
+    timeZone: 'America/Bogota',
+    day: 'numeric',
+    month: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(iso));
+
+const verifyParagraph = (link: AccountLink) =>
+  `Confirma que este email es tuyo para poder comprar. El enlace vale hasta el ${formatDeadline(link.expiresAt)}.`;
+
+export const welcome = (
+  user: UserRegisteredPayload,
+  appUrl: string,
+): NotificationContent => ({
   type: 'WELCOME',
   title: '¡Bienvenido a la Librería!',
-  body: 'Tu cuenta está lista. Ya puedes buscar libros y comprar.',
+  // La bandeja nunca guarda el enlace: solo viaja en el correo.
+  body: user.verification
+    ? 'Tu cuenta está lista. Confirma tu email con el enlace que te enviamos para poder comprar.'
+    : 'Tu cuenta está lista. Ya puedes buscar libros y comprar.',
   data: {},
   recipient: { userId: user.userId },
   email: {
@@ -32,11 +70,98 @@ export const welcome = (user: UserRegisteredPayload): NotificationContent => ({
     subject: 'Bienvenido a la Librería',
     heading: `Hola, ${user.fullName}`,
     paragraphs: [
-      'Tu cuenta está lista. Ya puedes buscar libros, armar tu carrito y comprar.',
+      'Tu cuenta está lista. Ya puedes buscar libros y armar tu carrito.',
+      ...(user.verification ? [verifyParagraph(user.verification)] : []),
       'Si no creaste esta cuenta, ignora este correo.',
     ],
+    ...(user.verification
+      ? {
+          action: {
+            label: 'Confirmar mi email',
+            url: accountUrl(
+              appUrl,
+              ACCOUNT_PATHS.VERIFY_EMAIL,
+              user.verification.token,
+            ),
+          },
+        }
+      : {}),
   },
 });
+
+export const emailVerification = (
+  user: AccountLinkRequestedPayload,
+  appUrl: string,
+): NotificationContent => ({
+  type: 'EMAIL_VERIFICATION',
+  title: 'Confirma tu email',
+  body: 'Te enviamos un nuevo enlace para confirmar tu email.',
+  data: {},
+  recipient: { userId: user.userId },
+  email: {
+    to: user.email,
+    subject: 'Confirma tu email',
+    heading: `Hola, ${user.fullName}`,
+    paragraphs: [
+      verifyParagraph(user.link),
+      'Los enlaces anteriores ya no sirven. Si no pediste este correo, ignóralo.',
+    ],
+    action: {
+      label: 'Confirmar mi email',
+      url: accountUrl(appUrl, ACCOUNT_PATHS.VERIFY_EMAIL, user.link.token),
+    },
+  },
+});
+
+export const passwordReset = (
+  user: AccountLinkRequestedPayload,
+  appUrl: string,
+): NotificationContent => ({
+  type: 'PASSWORD_RESET',
+  title: 'Restablecer tu contraseña',
+  body: 'Alguien pidió restablecer tu contraseña. Te enviamos un enlace por correo; si no fuiste tú, ignóralo.',
+  data: {},
+  recipient: { userId: user.userId },
+  email: {
+    to: user.email,
+    subject: 'Restablecer tu contraseña',
+    heading: `Hola, ${user.fullName}`,
+    paragraphs: [
+      `Recibimos una petición para restablecer tu contraseña. El enlace vale hasta el ${formatDeadline(user.link.expiresAt)} y sirve una sola vez.`,
+      'Al cambiarla se cierran todas tus sesiones abiertas.',
+      'Si no fuiste tú, ignora este correo: tu contraseña no cambia.',
+    ],
+    action: {
+      label: 'Elegir una contraseña nueva',
+      url: accountUrl(appUrl, ACCOUNT_PATHS.RESET_PASSWORD, user.link.token),
+    },
+  },
+});
+
+export const passwordChanged = (
+  user: PasswordChangedPayload,
+): NotificationContent => {
+  const how =
+    user.via === 'RESET'
+      ? 'con el enlace que te enviamos por correo'
+      : 'desde tu cuenta';
+  return {
+    type: 'PASSWORD_CHANGED',
+    title: 'Tu contraseña cambió',
+    body: `Tu contraseña se cambió ${how} y se cerraron tus otras sesiones.`,
+    data: {},
+    recipient: { userId: user.userId },
+    email: {
+      to: user.email,
+      subject: 'Tu contraseña cambió',
+      heading: `Hola, ${user.fullName}`,
+      paragraphs: [
+        `Tu contraseña se cambió ${how}. Por seguridad, cerramos tus otras sesiones.`,
+        'Si no fuiste tú, restablece tu contraseña cuanto antes desde "Olvidé mi contraseña".',
+      ],
+    },
+  };
+};
 
 type Shipment = OrderEventPayload['shipment'];
 

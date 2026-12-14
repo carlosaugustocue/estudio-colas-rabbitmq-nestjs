@@ -20,10 +20,10 @@ import {
   RecordingMessenger,
 } from './testing/fakes.js';
 
-const customer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
-const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER' };
-const warehouse: Actor = { id: randomUUID(), role: 'WAREHOUSE' };
-const admin: Actor = { id: randomUUID(), role: 'ADMIN' };
+const customer: Actor = { id: randomUUID(), role: 'CUSTOMER', emailVerified: true };
+const otherCustomer: Actor = { id: randomUUID(), role: 'CUSTOMER', emailVerified: true };
+const warehouse: Actor = { id: randomUUID(), role: 'WAREHOUSE', emailVerified: true };
+const admin: Actor = { id: randomUUID(), role: 'ADMIN', emailVerified: true };
 
 const RATES: ShippingRates = {
   originCity: 'Bogotá',
@@ -241,6 +241,23 @@ describe('envío en el carrito y en el pedido', () => {
       ok: true,
       data: { shippingCents: 1_500_000, totalCents: PRICE + 1_500_000 },
     });
+  });
+
+  it('sin el email confirmado no se compra (el carrito queda intacto)', async () => {
+    const s = await setup();
+    const { id } = await saveAddress(s, customer, 'Cali');
+    await s.orders.setCartItem({ actor: customer, bookId: s.bookId, quantity: 1 });
+    expect(
+      await s.orders.checkout({
+        actor: { ...customer, emailVerified: false },
+        customerEmail: 'ana@libros.co',
+        payment: { token: 'tok_abcdefghijklmnop1234' },
+        couponCode: null,
+        addressId: id,
+      }),
+    ).toMatchObject({ ok: false, error: { code: 'EMAIL_NOT_VERIFIED' } });
+    expect(await s.repo.getCart(customer.id)).toHaveLength(1);
+    expect(s.messenger.sent).toEqual([]);
   });
 
   it('una dirección ajena no sirve ni para cotizar ni para comprar', async () => {

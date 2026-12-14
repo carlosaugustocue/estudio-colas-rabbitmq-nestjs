@@ -13,6 +13,8 @@ export interface EmailDraft {
   subject: string;
   heading: string;
   paragraphs: string[];
+  /** Botón con un enlace (confirmar email, restablecer contraseña). */
+  action?: { label: string; url: string };
 }
 
 /** Lo que un evento produce: un aviso en la bandeja (y push) y, si aplica, un correo. */

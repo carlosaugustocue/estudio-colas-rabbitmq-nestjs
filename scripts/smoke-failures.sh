@@ -25,6 +25,7 @@ VHOST="${RABBITMQ_VHOST}"
 RUN="$(date +%s)"
 PASS='Lector2026xY'
 FAILS=0
+. scripts/lib/confirm-email.sh
 
 json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
 new_address() { # new_address <token> [ciudad] → id de una dirección de envío nueva
@@ -112,7 +113,7 @@ check "login del admin" 200 -X POST -H 'content-type: application/json' "$API/au
 ADMIN=$(echo "$BODY" | json "d['accessToken']")
 check "registro de una clienta" 201 -X POST -H 'content-type: application/json' "$API/auth/register" \
   -d "{\"email\":\"fallos.$RUN@libros.co\",\"password\":\"$PASS\",\"fullName\":\"Clienta de pruebas\"}"
-CUSTOMER=$(echo "$BODY" | json "d['accessToken']")
+CUSTOMER=$(confirmed_token "fallos.$RUN@libros.co" "$PASS")
 ADDRESS=$(new_address "$CUSTOMER")
 
 BOOK=$(auth_post "$ADMIN" "$API/books" \

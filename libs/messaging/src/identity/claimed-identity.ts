@@ -7,6 +7,8 @@ import { ROLES, type AccessTokenClaims, type Role } from '@bookstore/contracts';
 export interface ClaimedIdentity {
   id: string;
   role?: Role;
+  /** Si la petición dice que el email está verificado, el token debe decirlo también. */
+  emailVerified?: boolean;
 }
 
 const isRole = (value: unknown): value is Role =>
@@ -27,7 +29,12 @@ export function claimedIdentity(payload: unknown): ClaimedIdentity | null {
     const actor = record.actor as Record<string, unknown> | null | undefined;
     const id = actor?.id;
     const role = actor?.role;
-    return typeof id === 'string' && isRole(role) ? { id, role } : { id: '' };
+    if (typeof id !== 'string' || !isRole(role)) {
+      return { id: '' };
+    }
+    return actor?.emailVerified === true
+      ? { id, role, emailVerified: true }
+      : { id, role };
   }
   if ('actorId' in record) {
     return typeof record.actorId === 'string'
@@ -59,7 +66,9 @@ export function decideIdentity(
   const sameUser = claimed.id !== '' && token.claims.sub === claimed.id;
   const sameRole =
     claimed.role === undefined || token.claims.role === claimed.role;
-  return sameUser && sameRole
+  const verifiedBacked =
+    claimed.emailVerified !== true || token.claims.emailVerified;
+  return sameUser && sameRole && verifiedBacked
     ? { allowed: true }
     : { allowed: false, reason: 'mismatch' };
 }

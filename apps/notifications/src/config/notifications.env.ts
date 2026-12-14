@@ -27,6 +27,8 @@ export const notificationsEnvSchema = baseEnvSchema
     SMTP_USER: optional(z.string().min(1)),
     SMTP_PASSWORD: optional(z.string().min(1)),
     MAIL_FROM: z.string().min(3).default('Librería <no-reply@libreria.local>'),
+    /** Dirección pública de la tienda: los enlaces de los correos de cuenta apuntan aquí. */
+    APP_PUBLIC_URL: z.url().default('http://localhost:3000'),
     /** Buzón de operación para alertas (stock bajo, devoluciones fallidas). Sin él, solo push. */
     NOTIFICATIONS_OPS_EMAIL: optional(z.email()),
   })

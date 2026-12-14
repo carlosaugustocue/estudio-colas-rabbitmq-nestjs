@@ -1,44 +1,8 @@
-import { passthroughUnitOfWork } from '@bookstore/common';
-import type { AuthSession, RpcResult } from '@bookstore/contracts';
-import { AuthService } from './auth.service.js';
+import type { AuthSession } from '@bookstore/contracts';
 import { SECURITY_POLICY } from './security-policy.js';
-import {
-  FakeClock,
-  FakeHasher,
-  FakeTokens,
-  InMemoryRefreshTokens,
-  InMemoryUsers,
-  RecordingEvents,
-} from './testing/fakes.js';
+import { setupAuth as setup, unwrap } from './testing/setup.js';
 
 const PASSWORD = 'Correcta123';
-
-function setup() {
-  const deps = {
-    users: new InMemoryUsers(),
-    refreshTokens: new InMemoryRefreshTokens(),
-    hasher: new FakeHasher(),
-    tokens: new FakeTokens(),
-    events: new RecordingEvents(),
-    clock: new FakeClock(),
-  };
-  const service = new AuthService(
-    deps.users,
-    deps.refreshTokens,
-    deps.hasher,
-    deps.tokens,
-    deps.events,
-    deps.clock,
-    passthroughUnitOfWork,
-  );
-  return { service, ...deps };
-}
-
-function unwrap<T>(result: RpcResult<T>): T {
-  if (!result.ok)
-    throw new Error(`Se esperaba ok y llegó ${result.error.code}`);
-  return result.data;
-}
 
 async function registered(
   s: ReturnType<typeof setup>,
