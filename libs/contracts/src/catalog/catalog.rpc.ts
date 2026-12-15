@@ -9,6 +9,9 @@ export const CATALOG_RPC = {
   SET_BOOK_STATUS: 'catalog.set-book-status',
   GET_BOOK: 'catalog.get-book',
   SEARCH_BOOKS: 'catalog.search-books',
+  CREATE_COVER_UPLOAD: 'catalog.create-cover-upload',
+  ATTACH_COVER: 'catalog.attach-cover',
+  REMOVE_COVER: 'catalog.remove-cover',
 } as const;
 
 export const CURRENCY = 'COP';
@@ -89,6 +92,31 @@ export const searchBooksRequestSchema = paginationSchema.extend({
   includeInactive: z.boolean().default(false),
 });
 
+/** Portadas: formatos que se aceptan al subir y tamaño máximo del original. */
+export const COVER_CONTENT_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const COVER_MAX_BYTES = 2 * 1024 * 1024;
+
+/** El admin declara tipo y tamaño: la URL firmada solo acepta exactamente eso. */
+export const createCoverUploadRequestSchema = z.object({
+  actor: actorSchema,
+  bookId: z.uuid(),
+  contentType: z.enum(COVER_CONTENT_TYPES),
+  contentLength: z.number().int().positive().max(COVER_MAX_BYTES),
+});
+
+export const attachCoverRequestSchema = z.object({
+  actor: actorSchema,
+  bookId: z.uuid(),
+  version: z.number().int().positive(),
+  uploadId: z.uuid(),
+});
+
+export const removeCoverRequestSchema = z.object({
+  actor: actorSchema,
+  bookId: z.uuid(),
+  version: z.number().int().positive(),
+});
+
 export type NewBook = z.infer<typeof newBookSchema>;
 export type BookChanges = z.infer<typeof bookChangesSchema>;
 export type CreateBookRequest = z.infer<typeof createBookRequestSchema>;
@@ -96,6 +124,28 @@ export type UpdateBookRequest = z.infer<typeof updateBookRequestSchema>;
 export type SetBookStatusRequest = z.infer<typeof setBookStatusRequestSchema>;
 export type GetBookRequest = z.infer<typeof getBookRequestSchema>;
 export type SearchBooksRequest = z.infer<typeof searchBooksRequestSchema>;
+export type CreateCoverUploadRequest = z.infer<
+  typeof createCoverUploadRequestSchema
+>;
+export type AttachCoverRequest = z.infer<typeof attachCoverRequestSchema>;
+export type RemoveCoverRequest = z.infer<typeof removeCoverRequestSchema>;
+
+/** Portada ya procesada: WebP sin metadatos, en dos tamaños. */
+export interface BookCover {
+  /** 200 px de ancho, para listados y carrito. */
+  thumbUrl: string;
+  /** 600 px de ancho, para la ficha del libro. */
+  detailUrl: string;
+}
+
+/** Lo que recibe el cliente para subir el archivo: `PUT url` con `headers` tal cual. */
+export interface CoverUpload {
+  uploadId: string;
+  url: string;
+  method: 'PUT';
+  headers: Record<string, string>;
+  expiresAt: string;
+}
 
 export interface Book {
   id: string;
@@ -108,6 +158,7 @@ export interface Book {
   priceCents: number;
   currency: typeof CURRENCY;
   publishedYear: number | null;
+  cover: BookCover | null;
   active: boolean;
   version: number;
   createdAt: string;

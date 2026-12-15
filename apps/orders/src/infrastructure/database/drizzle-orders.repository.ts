@@ -108,6 +108,8 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       priceCents: s.priceCents,
       active: s.active,
       version: s.version,
+      // Eventos de antes de las portadas no la traen: entonces no se toca.
+      ...(s.coverThumbUrl !== undefined ? { coverUrl: s.coverThumbUrl } : {}),
       updatedAt: new Date(),
     };
     const written = await this.db
@@ -447,6 +449,7 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       .select({
         bookId: cartItems.bookId,
         title: books.title,
+        coverUrl: books.coverUrl,
         unitPriceCents: books.priceCents,
         quantity: cartItems.quantity,
       })
@@ -485,6 +488,8 @@ export class DrizzleOrdersRepository implements OrdersRepository {
       items: lines.map((l) => ({
         bookId: l.bookId,
         title: l.title,
+        // El pedido guarda lo que se compró, no la portada (puede cambiar después).
+        coverUrl: null,
         unitPriceCents: l.unitPriceCents,
         quantity: l.quantity,
         lineTotalCents: l.unitPriceCents * l.quantity,

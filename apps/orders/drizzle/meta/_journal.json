@@ -36,6 +36,13 @@
       "when": 1797200757012,
       "tag": "0004_fase8_envios",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797224609633,
+      "tag": "0005_fase8_portadas",
+      "breakpoints": true
     }
   ]
 }

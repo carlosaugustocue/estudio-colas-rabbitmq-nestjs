@@ -58,6 +58,8 @@ export const books = pgTable('books', {
   bookId: uuid('book_id').primaryKey(),
   title: text('title').notNull(),
   priceCents: integer('price_cents').notNull(),
+  /** Miniatura de la portada (la URL la decide catalog). */
+  coverUrl: text('cover_url'),
   active: boolean('active').notNull(),
   version: integer('version').notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true })

@@ -189,6 +189,8 @@ export type ListAddressesRequest = z.infer<typeof listAddressesRequestSchema>;
 export interface CartLine {
   bookId: string;
   title: string;
+  /** Miniatura de la portada, si el libro tiene. */
+  coverUrl: string | null;
   unitPriceCents: number;
   quantity: number;
   lineTotalCents: number;

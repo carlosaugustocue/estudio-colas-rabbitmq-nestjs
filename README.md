@@ -18,7 +18,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 5 | Promociones y cupones | ✅ |
 | 6 | Notificaciones push y correo | ✅ |
 | 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI ✅ | ✅ |
-| 8 | Envíos y despacho ✅ · cuenta (confirmar email, recuperar y cambiar contraseña) ✅ · portadas | en curso |
+| 8 | Envíos y despacho ✅ · cuenta (confirmar email, recuperar y cambiar contraseña) ✅ · portadas ✅ | ✅ |
 
 ## Requisitos
 
@@ -293,7 +293,7 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 | `pnpm typecheck` | Verificación de tipos de todo el monorepo |
 | `pnpm lint` | oxlint |
 | `pnpm test:e2e` | Tests e2e de Vitest contra la infraestructura de desarrollo |
-| `pnpm e2e:stack` | Sistema completo en contenedores y los 10 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
+| `pnpm e2e:stack` | Sistema completo en contenedores y los 11 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
 | `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
 | `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
@@ -372,6 +372,14 @@ infra/postgres       Una base y un rol por servicio, aislados entre sí
 - **Correos sin inyección de HTML**: cada valor (por ejemplo, el nombre del usuario) se escapa al maquetar el correo.
 - **Límites**: mensajes del WebSocket de máximo 8 KiB y 5 conexiones por usuario.
 - **SMTP con TLS en producción** (`SMTP_STARTTLS=required`); credenciales solo por variables de entorno.
+
+## Portadas (fase 8)
+
+Subir la portada de un libro (solo ADMIN) son tres pasos: `POST /api/books/:id/cover/upload` con `contentType` y `contentLength` devuelve una URL firmada; se sube el archivo con `PUT` a esa URL; y `PUT /api/books/:id/cover` con el `uploadId` y la `version` la procesa y la publica. `DELETE /api/books/:id/cover?version=N` la quita.
+
+- JPG, PNG o WebP de hasta 2 MB. Se publica en WebP (200 y 600 px) **sin metadatos**: ni GPS ni datos de la cámara.
+- En local, el almacenamiento es SeaweedFS (compatible con S3) en http://localhost:8333; arranca con `docker compose up -d`.
+- `./scripts/smoke-covers.sh` lo prueba de punta a punta.
 
 ## Cuenta (fase 8)
 

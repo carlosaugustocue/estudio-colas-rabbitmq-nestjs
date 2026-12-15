@@ -3,12 +3,16 @@ import { RabbitRPC } from '@golevelup/nestjs-rabbitmq';
 import type { ConsumeMessage } from 'amqplib';
 import {
   CATALOG_RPC,
+  attachCoverRequestSchema,
   createBookRequestSchema,
+  createCoverUploadRequestSchema,
+  removeCoverRequestSchema,
   getBookRequestSchema,
   searchBooksRequestSchema,
   setBookStatusRequestSchema,
   updateBookRequestSchema,
   type Book,
+  type CoverUpload,
   type Page,
   type RpcResult,
 } from '@bookstore/contracts';
@@ -18,13 +22,17 @@ import {
   rpcSubscription,
 } from '@bookstore/messaging';
 import { CatalogService } from '../../domain/catalog.service.js';
+import { CoverService } from '../../domain/cover.service.js';
 
 /** Puerta de entrada RPC de catalog. Vuelve a validar cada petición. */
 @Injectable()
 export class CatalogRpcHandlers {
   private readonly logger = new Logger(CatalogRpcHandlers.name);
 
-  constructor(private readonly catalog: CatalogService) {}
+  constructor(
+    private readonly catalog: CatalogService,
+    private readonly covers: CoverService,
+  ) {}
 
   @RabbitRPC(rpcSubscription(CATALOG_RPC.CREATE_BOOK))
   create(payload: unknown, msg: ConsumeMessage): Promise<RpcResult<Book>> {
@@ -78,6 +86,39 @@ export class CatalogRpcHandlers {
       searchBooksRequestSchema,
       payload,
       (req) => this.catalog.search(req),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(CATALOG_RPC.CREATE_COVER_UPLOAD))
+  createCoverUpload(payload: unknown): Promise<RpcResult<CoverUpload>> {
+    return handleRpc(
+      this.logger,
+      CATALOG_RPC.CREATE_COVER_UPLOAD,
+      createCoverUploadRequestSchema,
+      payload,
+      (req) => this.covers.createUpload(req),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(CATALOG_RPC.ATTACH_COVER))
+  attachCover(payload: unknown, msg: ConsumeMessage): Promise<RpcResult<Book>> {
+    return handleRpc(
+      this.logger,
+      CATALOG_RPC.ATTACH_COVER,
+      attachCoverRequestSchema,
+      payload,
+      (req) => this.covers.attach(req, correlationIdOf(msg)),
+    );
+  }
+
+  @RabbitRPC(rpcSubscription(CATALOG_RPC.REMOVE_COVER))
+  removeCover(payload: unknown, msg: ConsumeMessage): Promise<RpcResult<Book>> {
+    return handleRpc(
+      this.logger,
+      CATALOG_RPC.REMOVE_COVER,
+      removeCoverRequestSchema,
+      payload,
+      (req) => this.covers.remove(req, correlationIdOf(msg)),
     );
   }
 }

@@ -547,7 +547,7 @@ Lo que no documenta todavía: las formas de las respuestas (los handlers devuelv
 
 ## 21. Fase 7: pruebas de punta a punta en CI
 
-Los scripts `smoke-*.sh` (login y roles, cuenta, catálogo, compra, fallos de pago, promociones, notificaciones, envíos, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
+Los scripts `smoke-*.sh` (login y roles, cuenta, catálogo, portadas, compra, fallos de pago, promociones, notificaciones, envíos, identidad firmada y límite de peticiones) corren en **cada push y pull request**, contra el sistema completo en contenedores, dentro de GitHub Actions. El despliegue a Railway solo ocurre si también pasan: un cambio que rompa la saga, los pagos o la seguridad no llega a producción.
 
 **`scripts/e2e.sh`** es lo mismo en local y en CI:
 1. Crea `.env` y las llaves JWT si no existen (en CI siempre: secretos de un solo uso que mueren con el runner).
@@ -612,4 +612,31 @@ CONFIRMED → PREPARING → SHIPPED (transportadora + guía) → DELIVERED
 **Límite conocido:** un access token ya emitido sigue valiendo hasta que vence (15 min) aunque se cambie la contraseña; lo que se corta al instante son los refresh tokens.
 
 **Prueba:** `./scripts/smoke-account.sh`, que saca los enlaces de los correos en Mailpit, como haría una persona. Los demás scripts confirman el email de sus clientes con `scripts/lib/confirm-email.sh` antes de comprar.
+
+## 24. Fase 8: portadas de los libros
+
+**Las imágenes no pasan por RabbitMQ ni por los servicios.** Subir una portada son tres pasos:
+
+1. `POST /api/books/:id/cover/upload` con el tipo y el tamaño exacto del archivo. catalog responde una **URL firmada** de 10 minutos para un `PUT` directo al almacenamiento, válida solo para ese tipo y ese número de bytes (el almacenamiento rechaza cualquier otro con 403).
+2. El cliente sube el original a esa URL. Queda en `uploads/<libro>/<id>`, que es **privado**: el original puede traer GPS y datos de la cámara.
+3. `PUT /api/books/:id/cover` con el `uploadId` y la versión del libro. catalog lee el original, lo valida y lo reprocesa; guarda el resultado en `covers/<libro>/<id>-thumb.webp` (200 px) y `-detail.webp` (600 px), borra el original y anuncia `book.updated` con `changedFields: ["cover"]` por el Outbox.
+
+`DELETE /api/books/:id/cover?version=N` la quita. Reemplazar o quitar una portada borra los archivos anteriores.
+
+**Validación de la imagen** (`sharp`, en catalog):
+- **Formato por el contenido**, no por el nombre ni por el `Content-Type` que declaró el navegador: solo JPEG, PNG o WebP, sin animación, de al menos 100 × 100 px.
+- **Máximo 40 megapíxeles** declarados, contra las "bombas de descompresión" (un PNG de pocos KB puede declarar 8000 × 8000 px).
+- Se **endereza** según la orientación del EXIF y se reescribe a WebP. `sharp` no copia metadatos al reescribir: **sin GPS, cámara ni fecha**. Los tests lo comprueban con una foto de prueba que sí los trae.
+- Un archivo dañado, cortado o que no es imagen se rechaza con 400 y se borra.
+
+**Almacenamiento compatible con S3**, con `@nestjs/storage` (disco S3; en los tests, su disco en memoria):
+- **Local:** SeaweedFS en Docker (servicios `storage` y `storage-init`). MinIO dejó de publicar imágenes de Docker en 2025.
+- **Permisos:** un usuario solo para catalog, limitado a su bucket. La lectura anónima solo alcanza `covers/`; `uploads/` es privado y sus archivos caducan en 1 día si nadie los confirma.
+- **Dos direcciones:** catalog lee y escribe por la red interna (`http://storage:8333`), pero firma las subidas con la dirección pública (`COVERS_S3_PUBLIC_ENDPOINT`), porque la firma incluye el host al que llega el cliente.
+- **Caché:** las portadas se sirven con `Cache-Control: public, max-age=31536000, immutable`. Cada subida tiene su propio id, así que una URL nunca cambia de contenido.
+- **Sin configuración** (`COVERS_S3_ENDPOINT` vacío), catalog arranca igual y las rutas de portadas responden 503. Es el estado de Railway hasta elegir el almacenamiento: Cloudflare R2 o un bucket de Railway, cambiando solo variables.
+
+**Coreografía.** `book.updated` lleva `coverThumbUrl`, y orders la guarda en su copia del libro para mostrarla en el carrito. Las líneas de un pedido no guardan la portada: el pedido registra lo que se compró, y la portada puede cambiar después.
+
+**Prueba:** `./scripts/smoke-covers.sh` sube una foto de prueba con GPS y comprueba que la portada publicada no lo tiene, que el original no es público y que el almacenamiento rechaza un byte de más.
 

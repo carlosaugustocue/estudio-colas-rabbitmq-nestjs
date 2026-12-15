@@ -23,12 +23,13 @@ import {
   type BookUpdate,
   type BooksRepository,
   type CatalogEventsPublisher,
+  type CoverStore,
 } from './ports.js';
 
 const ADMIN_ONLY = 'Solo un administrador puede modificar el catálogo';
 const BOOK_NOT_FOUND = 'Libro no encontrado';
 
-export function toBook(record: BookRecord): Book {
+export function toBook(record: BookRecord, covers: CoverStore | null): Book {
   return {
     id: record.id,
     isbn: record.isbn,
@@ -40,6 +41,7 @@ export function toBook(record: BookRecord): Book {
     priceCents: record.priceCents,
     currency: CURRENCY,
     publishedYear: record.publishedYear,
+    cover: record.coverKey && covers ? covers.urls(record.coverKey) : null,
     active: record.active,
     version: record.version,
     createdAt: record.createdAt.toISOString(),
@@ -81,7 +83,13 @@ export class CatalogService {
     @Inject(CATALOG_PORTS.EVENTS)
     private readonly events: CatalogEventsPublisher,
     @Inject(UNIT_OF_WORK) private readonly unitOfWork: UnitOfWork,
+    @Inject(CATALOG_PORTS.COVER_STORE)
+    private readonly covers: CoverStore | null,
   ) {}
+
+  private view(record: BookRecord): Book {
+    return toBook(record, this.covers);
+  }
 
   async create(
     req: CreateBookRequest,
@@ -110,7 +118,7 @@ export class CatalogService {
       }
       throw error;
     }
-    return rpcOk(toBook(record));
+    return rpcOk(this.view(record));
   }
 
   async update(
@@ -130,7 +138,7 @@ export class CatalogService {
     const changes = effectiveChanges(current, req.changes);
     const changedFields = Object.keys(changes);
     if (changedFields.length === 0) {
-      return rpcOk(toBook(current));
+      return rpcOk(this.view(current));
     }
 
     const updated = await this.unitOfWork.run(async () => {
@@ -156,7 +164,7 @@ export class CatalogService {
     if (!updated) {
       return versionConflict(current);
     }
-    return rpcOk(toBook(updated));
+    return rpcOk(this.view(updated));
   }
 
   async setStatus(
@@ -172,7 +180,7 @@ export class CatalogService {
     }
     // Idempotente: pedir lo que ya está no cambia nada ni publica eventos.
     if (current.active === req.active) {
-      return rpcOk(toBook(current));
+      return rpcOk(this.view(current));
     }
     if (current.version !== req.version) {
       return versionConflict(current);
@@ -196,7 +204,7 @@ export class CatalogService {
     if (!updated) {
       return versionConflict(current);
     }
-    return rpcOk(toBook(updated));
+    return rpcOk(this.view(updated));
   }
 
   async get(req: GetBookRequest): Promise<RpcResult<Book>> {
@@ -204,13 +212,13 @@ export class CatalogService {
     if (!record || (!record.active && !req.includeInactive)) {
       return rpcFail('NOT_FOUND', BOOK_NOT_FOUND);
     }
-    return rpcOk(toBook(record));
+    return rpcOk(this.view(record));
   }
 
   async search(req: SearchBooksRequest): Promise<RpcResult<Page<Book>>> {
     const { items, total } = await this.books.search(req);
     return rpcOk({
-      items: items.map(toBook),
+      items: items.map((item) => this.view(item)),
       total,
       page: req.page,
       pageSize: req.pageSize,

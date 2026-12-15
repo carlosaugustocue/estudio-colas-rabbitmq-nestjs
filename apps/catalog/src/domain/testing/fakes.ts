@@ -22,6 +22,7 @@ export class InMemoryBooks implements BooksRepository {
     const row: BookRecord = {
       ...book,
       id: randomUUID(),
+      coverKey: null,
       active: true,
       version: 1,
       createdAt: now,

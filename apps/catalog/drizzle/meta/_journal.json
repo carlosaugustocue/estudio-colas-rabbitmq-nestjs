@@ -8,6 +8,13 @@
       "when": 1797113310061,
       "tag": "0000_ordinary_darwin",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797224497254,
+      "tag": "0001_fase8_portadas",
+      "breakpoints": true
     }
   ]
 }

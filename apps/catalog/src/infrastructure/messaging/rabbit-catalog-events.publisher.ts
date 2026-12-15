@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   BOOK_EVENTS,
   BOOK_EVENTS_SCHEMA_VERSION,
@@ -7,10 +7,12 @@ import {
   type BookSnapshotEvent,
 } from '@bookstore/contracts';
 import { OutboxPublisher } from '@bookstore/messaging';
-import type {
-  BookRecord,
-  BookSnapshotEventName,
-  CatalogEventsPublisher,
+import {
+  CATALOG_PORTS,
+  type BookRecord,
+  type BookSnapshotEventName,
+  type CatalogEventsPublisher,
+  type CoverStore,
 } from '../../domain/ports.js';
 
 /**
@@ -20,7 +22,11 @@ import type {
  */
 @Injectable()
 export class RabbitCatalogEventsPublisher implements CatalogEventsPublisher {
-  constructor(private readonly publisher: OutboxPublisher) {}
+  constructor(
+    private readonly publisher: OutboxPublisher,
+    @Inject(CATALOG_PORTS.COVER_STORE)
+    private readonly covers: CoverStore | null,
+  ) {}
 
   async bookChanged(
     event: BookSnapshotEventName,
@@ -36,6 +42,10 @@ export class RabbitCatalogEventsPublisher implements CatalogEventsPublisher {
       categories: book.categories,
       active: book.active,
       version: book.version,
+      coverThumbUrl:
+        book.coverKey && this.covers
+          ? this.covers.urls(book.coverKey).thumbUrl
+          : null,
       changedFields,
     };
     await this.publisher.publish(

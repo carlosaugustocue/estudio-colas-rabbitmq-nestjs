@@ -25,6 +25,8 @@ export const books = pgTable(
     /** Centavos, entero: el dinero nunca va en coma flotante. */
     priceCents: integer('price_cents').notNull(),
     publishedYear: integer('published_year'),
+    /** Base de las claves de la portada en el almacenamiento; null sin portada. */
+    coverKey: text('cover_key'),
     active: boolean('active').notNull().default(true),
     /** Bloqueo optimista: sube en cada cambio y viaja en los eventos. */
     version: integer('version').notNull().default(1),

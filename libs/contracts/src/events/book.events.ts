@@ -32,6 +32,8 @@ export const bookSnapshotEventSchema = z.object({
   categories: z.array(z.string()),
   active: z.boolean(),
   version: z.number().int().positive(),
+  /** URL de la miniatura de la portada. Opcional: los eventos anteriores no la traen. */
+  coverThumbUrl: z.url().nullable().optional(),
   /** Campos que cambiaron (vacío en book.created). */
   changedFields: z.array(z.string()),
 });

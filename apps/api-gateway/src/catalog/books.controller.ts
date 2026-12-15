@@ -1,15 +1,21 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { z } from 'zod';
 import {
   CATALOG_RPC,
+  COVER_CONTENT_TYPES,
+  COVER_MAX_BYTES,
   bookChangesSchema,
   categorySlugSchema,
   newBookSchema,
@@ -18,6 +24,7 @@ import {
   type Actor,
   type Book,
   type BookChanges,
+  type CoverUpload,
   type NewBook,
   type Page,
 } from '@bookstore/contracts';
@@ -48,6 +55,21 @@ const statusBodySchema = z.object({
 });
 
 const bookIdParam = { schema: z.uuid() };
+
+const coverUploadBodySchema = z.object({
+  contentType: z.enum(COVER_CONTENT_TYPES),
+  /** Bytes exactos del archivo: la URL firmada solo acepta ese tamaño. */
+  contentLength: z.number().int().positive().max(COVER_MAX_BYTES),
+});
+
+const attachCoverBodySchema = z.object({
+  uploadId: z.uuid(),
+  version: versionSchema,
+});
+
+const removeCoverQuerySchema = z.object({
+  version: z.coerce.number().int().positive(),
+});
 
 export const actorOf = (user: AccessTokenClaims): Actor => ({
   id: user.sub,
@@ -138,6 +160,60 @@ export class BooksController {
     return this.rpc.call(
       CATALOG_RPC.SET_BOOK_STATUS,
       { actor: actorOf(user), bookId, ...body },
+      correlationId,
+    );
+  }
+
+  /**
+   * Paso 1 de 3: URL firmada (10 min) para subir el original directo al
+   * almacenamiento con `PUT` y los headers indicados. JPG, PNG o WebP, ≤ 2 MB.
+   */
+  @Roles('ADMIN')
+  @Post(':id/cover/upload')
+  createCoverUpload(
+    @Param('id', bookIdParam) bookId: string,
+    @Body({ schema: coverUploadBodySchema })
+    body: z.infer<typeof coverUploadBodySchema>,
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<CoverUpload> {
+    return this.rpc.call(
+      CATALOG_RPC.CREATE_COVER_UPLOAD,
+      { actor: actorOf(user), bookId, ...body },
+      correlationId,
+    );
+  }
+
+  /** Paso 3 de 3: catalog valida la imagen, la reprocesa sin metadatos y la publica. */
+  @Roles('ADMIN')
+  @Put(':id/cover')
+  attachCover(
+    @Param('id', bookIdParam) bookId: string,
+    @Body({ schema: attachCoverBodySchema })
+    body: z.infer<typeof attachCoverBodySchema>,
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Book> {
+    return this.rpc.call(
+      CATALOG_RPC.ATTACH_COVER,
+      { actor: actorOf(user), bookId, ...body },
+      correlationId,
+    );
+  }
+
+  @Roles('ADMIN')
+  @Delete(':id/cover')
+  @HttpCode(HttpStatus.OK)
+  removeCover(
+    @Param('id', bookIdParam) bookId: string,
+    @Query({ schema: removeCoverQuerySchema })
+    query: z.infer<typeof removeCoverQuerySchema>,
+    @CurrentUser() user: AccessTokenClaims,
+    @CorrelationId() correlationId?: string,
+  ): Promise<Book> {
+    return this.rpc.call(
+      CATALOG_RPC.REMOVE_COVER,
+      { actor: actorOf(user), bookId, version: query.version },
       correlationId,
     );
   }

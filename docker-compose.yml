@@ -1,6 +1,7 @@
 # Librería completa en Docker.
 # Uso:  ./scripts/generate-env.sh && pnpm jwt:keys   (solo la primera vez)
-#       docker compose up -d                     → solo infraestructura (desarrollo con pnpm start:*)
+#       docker compose up -d                     → solo infraestructura (desarrollo con pnpm start:*):
+#                                                  RabbitMQ, Postgres, Redis, Mailpit y SeaweedFS (portadas)
 #       docker compose --profile apps up -d      → todo el sistema en contenedores
 #       docker compose --profile apps --profile observability up -d
 #                                                → además Jaeger, Prometheus y Grafana
@@ -20,6 +21,7 @@ x-app: &app
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
     mailpit: { condition: service_started }
+    storage-init: { condition: service_completed_successfully }
 
 # Sobre .env: dentro de la red de Docker cada pieza se llama por su nombre y
 # usa su puerto interno.
@@ -34,6 +36,10 @@ x-app-env: &app-env
   REDIS_PORT: "6379"
   SMTP_HOST: mailpit
   SMTP_PORT: "1025"
+  # Portadas: catalog lee y escribe por la red interna, pero firma las subidas
+  # con la dirección a la que llega el cliente (la firma incluye el host).
+  COVERS_S3_ENDPOINT: http://storage:8333
+  COVERS_S3_PUBLIC_ENDPOINT: http://localhost:${COVERS_S3_PORT}
   PAYMENT_GATEWAY_URL: http://payment-gateway-simulator:${SIMULATOR_PORT}
   PAYMENTS_WEBHOOK_URL: http://payments:${PAYMENTS_PORT}/webhooks/simulator
   # Demostración: simulador de pagos con NODE_ENV=production (nunca con clientes reales).
@@ -118,6 +124,39 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     restart: unless-stopped
+
+  # Almacenamiento compatible con S3 para las portadas (SeaweedFS: MinIO dejó
+  # de publicar imágenes). En Railway: Cloudflare R2 o un bucket de Railway.
+  storage:
+    image: chrislusf/seaweedfs:4.57
+    entrypoint: ["/bin/sh", "/infra/start.sh"]
+    environment:
+      COVERS_S3_BUCKET: ${COVERS_S3_BUCKET}
+      COVERS_S3_ACCESS_KEY_ID: ${COVERS_S3_ACCESS_KEY_ID}
+      COVERS_S3_SECRET_ACCESS_KEY: ${COVERS_S3_SECRET_ACCESS_KEY}
+    ports:
+      - "127.0.0.1:${COVERS_S3_PORT}:8333"
+    volumes:
+      - storage-data:/data
+      - ./infra/storage:/infra:ro
+    healthcheck:
+      # Cualquier respuesta HTTP (la raíz sin firma responde 403) es que está arriba.
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  storage-init:
+    image: chrislusf/seaweedfs:4.57
+    entrypoint: ["/bin/sh", "/infra/init.sh"]
+    environment:
+      COVERS_S3_BUCKET: ${COVERS_S3_BUCKET}
+    volumes:
+      - ./infra/storage:/infra:ro
+    depends_on:
+      storage: { condition: service_healthy }
+    restart: "no"
 
   mailpit:
     image: axllent/mailpit:v1.27
@@ -225,5 +264,6 @@ volumes:
   rabbitmq-data:
   postgres-data:
   redis-data:
+  storage-data:
   prometheus-data:
   grafana-data:

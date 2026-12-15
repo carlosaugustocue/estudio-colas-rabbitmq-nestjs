@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { coverStoreProvider } from './infrastructure/covers/cover-store.provider.js';
+import { SharpCoverProcessor } from './infrastructure/covers/sharp-cover-processor.js';
+import { CoverService } from './domain/cover.service.js';
 import { TerminusModule } from '@nestjs/terminus';
 import {
   PostgresModule,
@@ -32,7 +35,10 @@ import { RabbitCatalogEventsPublisher } from './infrastructure/messaging/rabbit-
   controllers: [ServiceHealthController],
   providers: [
     CatalogService,
+    CoverService,
     CatalogRpcHandlers,
+    coverStoreProvider,
+    { provide: CATALOG_PORTS.COVER_PROCESSOR, useClass: SharpCoverProcessor },
     { provide: CATALOG_PORTS.BOOKS, useClass: DrizzleBooksRepository },
     { provide: CATALOG_PORTS.EVENTS, useClass: RabbitCatalogEventsPublisher },
   ],

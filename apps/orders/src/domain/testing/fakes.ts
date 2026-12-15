@@ -35,6 +35,7 @@ interface BookRow {
   bookId: string;
   title: string;
   priceCents: number;
+  coverUrl: string | null;
   active: boolean;
   version: number;
 }
@@ -61,6 +62,10 @@ export class InMemoryOrders implements OrdersRepository {
       bookId: s.bookId,
       title: s.title,
       priceCents: s.priceCents,
+      coverUrl:
+        s.coverThumbUrl !== undefined
+          ? s.coverThumbUrl
+          : (current?.coverUrl ?? null),
       active: s.active,
       version: s.version,
     });
@@ -75,6 +80,7 @@ export class InMemoryOrders implements OrdersRepository {
         return {
           bookId,
           title: book?.title ?? '',
+          coverUrl: book?.coverUrl ?? null,
           unitPriceCents,
           quantity,
           lineTotalCents: unitPriceCents * quantity,
@@ -121,7 +127,8 @@ export class InMemoryOrders implements OrdersRepository {
       id: o.id,
       customerId: o.customerId,
       status: 'PENDING',
-      items,
+      // Como el repositorio real: las líneas del pedido no guardan la portada.
+      items: items.map((line) => ({ ...line, coverUrl: null })),
       subtotalCents: o.pricing.subtotalCents,
       discountCents: o.pricing.discountCents,
       shippingCents: o.pricing.shippingCents ?? 0,

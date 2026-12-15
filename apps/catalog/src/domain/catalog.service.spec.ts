@@ -22,7 +22,7 @@ function setup() {
   const books = new InMemoryBooks();
   const events = new RecordingCatalogEvents();
   return {
-    service: new CatalogService(books, events, passthroughUnitOfWork),
+    service: new CatalogService(books, events, passthroughUnitOfWork, null),
     books,
     events,
   };
