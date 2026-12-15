@@ -1,10 +1,30 @@
 # Librería online: NestJS + RabbitMQ
 
-Proyecto de estudio: una plataforma de comercio electrónico de libros hecha con
-microservicios que se comunican por colas. Incluye catálogo, inventario, pedidos,
-promociones, pagos independientes con fallos simulados, notificaciones push y seguridad.
+[![CI y despliegue](https://github.com/carlosaugustocue/estudio-colas-rabbitmq-nestjs/actions/workflows/ci-deploy.yml/badge.svg)](https://github.com/carlosaugustocue/estudio-colas-rabbitmq-nestjs/actions/workflows/ci-deploy.yml)
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
+![NestJS 12](https://img.shields.io/badge/NestJS-12-e0234e)
+![RabbitMQ](https://img.shields.io/badge/RabbitMQ-colas-ff6600)
 
-La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
+Proyecto de estudio: una tienda de libros en línea hecha con **9 microservicios NestJS**
+que se comunican por **RabbitMQ**. No es un ejemplo de juguete: cubre lo que un sistema
+real tiene que resolver, y cada pieza está probada de punta a punta en CI.
+
+**Qué se puede aprender aquí:**
+
+- **Mensajería:** eventos (coreografía), comandos y RPC sobre RabbitMQ, colas quorum,
+  reintentos con espera, Dead Letter Queues, mensajes retrasados e idempotencia.
+- **Consistencia entre servicios:** saga orquestada para el checkout (reserva → cobro →
+  confirmación, con compensaciones), Outbox transaccional y una base de datos por servicio.
+- **Pagos reales:** patrón Strategy con adaptadores para Wompi, Stripe y un simulador que
+  falla a propósito (rechazos, timeouts, webhooks duplicados), circuit breaker,
+  conciliación y devoluciones automáticas.
+- **Seguridad:** JWT RS256, identidad firmada entre servicios, roles en dos capas, rate
+  limit compartido en Redis, webhooks con firma HMAC, la tarjeta nunca entra al sistema.
+- **Operación:** trazas distribuidas (OpenTelemetry + Jaeger), métricas y tablero en
+  Grafana, Swagger, contenedores, despliegue continuo en Railway con GitHub Actions.
+
+La arquitectura completa, las decisiones de cada fase y el plan están en
+[docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
 
 ## Estado
 
@@ -19,6 +39,7 @@ La arquitectura completa y el plan por fases están en [docs/ARQUITECTURA.md](do
 | 6 | Notificaciones push y correo | ✅ |
 | 7 | Contenedores y Railway con CI/CD ✅ · Outbox transaccional ✅ · identidad firmada ✅ · rate limit en Redis ✅ · Swagger ✅ · observabilidad ✅ · e2e en CI ✅ | ✅ |
 | 8 | Envíos y despacho ✅ · cuenta (confirmar email, recuperar y cambiar contraseña) ✅ · portadas ✅ | ✅ |
+| 9 | Tienda web y panel de admin y bodega | pendiente |
 
 ## Requisitos
 
@@ -64,6 +85,9 @@ RabbitMQ y Postgres usan imágenes propias (`infra/rabbitmq`, `infra/postgres`) 
 configuran solas al arrancar (exchanges, usuarios, una base por servicio).
 
 ## Despliegue en Railway
+
+> La demo pública en Railway está detenida por ahora; todo se puede correr en local con
+> Docker (ver arriba).
 
 ```bash
 railway login
@@ -294,8 +318,8 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 | `pnpm lint` | oxlint |
 | `pnpm test:e2e` | Tests e2e de Vitest contra la infraestructura de desarrollo |
 | `pnpm e2e:stack` | Sistema completo en contenedores y los 11 scripts de prueba (lo mismo que corre GitHub Actions; ~15 min) |
-| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `payments`, `payment-gateway-simulator`) |
-| `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `payments`) |
+| `pnpm build <app>` | Compila una app (`api-gateway`, `auth`, `catalog`, `inventory`, `orders`, `promotions`, `payments`, `notifications`, `payment-gateway-simulator`) |
+| `pnpm db:generate:<servicio>` | Genera una migración SQL tras cambiar el esquema (`auth`, `catalog`, `inventory`, `orders`, `promotions`, `payments`, `notifications`) |
 | `pnpm infra:down` | Detiene la infraestructura (los datos quedan en volúmenes) |
 
 ## Estructura
@@ -303,16 +327,21 @@ ACCESS_TOKEN=<tu access token> node scripts/push-listen.mjs - 120
 ```
 apps/api-gateway     Entrada HTTP: verifica JWT, aplica roles y rate limit, habla con los servicios por RPC
 apps/auth            Usuarios, contraseñas (argon2id), JWT RS256, refresh tokens rotativos
-apps/catalog         Libros: alta, edición con bloqueo optimista, búsqueda, eventos book.*
+apps/catalog         Libros: alta, edición con bloqueo optimista, búsqueda, portadas, eventos book.*
 apps/inventory       Stock por bodega, kardex, copia local de libros por eventos, stock.low, reservas
-apps/orders          Carrito, pedidos y orquestador de la saga de checkout
-apps/payments        Pagos independientes: cobra en la pasarela y recibe sus webhooks firmados
+apps/orders          Carrito, direcciones, pedidos, despacho y orquestador de la saga de checkout
+apps/promotions      Promociones automáticas y cupones con límites de uso
+apps/payments        Pagos independientes: Wompi, Stripe o simulador; webhooks firmados y devoluciones
+apps/notifications   Avisos push (WebSocket) y correos, por coreografía de eventos
 apps/payment-gateway-simulator  Pasarela externa de mentira (sin RabbitMQ ni base): tokeniza y cobra
-libs/contracts       Exchanges, metadatos de mensajes y contratos de eventos (Zod)
-libs/messaging       Conexión RabbitMQ, publicador, metadatos, DLQ, colas quorum, helpers RPC
+libs/contracts       Exchanges, metadatos de mensajes y contratos de eventos y RPC (Zod)
+libs/messaging       Conexión RabbitMQ, publicador, outbox, DLQ, colas quorum, helpers RPC
 libs/common          Validación de entorno, logs, conexión a Postgres, /health y arranque de servicios
 infra/rabbitmq       init.sh: vhost, exchanges y un usuario por servicio
 infra/postgres       Una base y un rol por servicio, aislados entre sí
+infra/storage        SeaweedFS (compatible con S3) para las portadas
+infra/observability  Jaeger, Prometheus y Grafana con el tablero ya cargado
+scripts/             Generación de secretos, pruebas de punta a punta (smoke-*.sh) y despliegue
 ```
 
 ## Seguridad aplicada desde la fase 0
@@ -404,3 +433,8 @@ Subir la portada de un libro (solo ADMIN) son tres pasos: `POST /api/books/:id/c
 - **Identidad firmada en cada RPC**: el gateway reenvía el token del usuario (`x-actor-token`) y cada servicio verifica la firma de auth y que coincida con el `actor`. Un servicio comprometido ya no puede pedir nada "como ADMIN". Prueba: `./scripts/smoke-identity.sh`.
 - **Ningún evento se pierde**: Outbox transaccional en cada servicio (ver `docs/ARQUITECTURA.md`, secciones 16 y 17).
 - **Límite de peticiones compartido**: la cuenta vive en Redis, así que vale para todas las instancias del gateway y sobrevive a reinicios y despliegues. Si Redis falla, las peticiones pasan sin límite en vez de caer la API. Prueba: `./scripts/smoke-ratelimit.sh`.
+
+## Licencia
+
+[MIT](LICENSE) © 2026 Carlos Augusto Aranzazu Jinete. Puedes usar, copiar y modificar el
+código libremente, siempre que conserves el aviso de copyright y de licencia.
